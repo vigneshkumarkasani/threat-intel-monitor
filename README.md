@@ -10,13 +10,13 @@ I built it around one question I ask during daily triage. **Which vulnerabilitie
 
 | Output | What you get |
 | --- | --- |
-| **Telegram alerts** | New findings grouped by article, with CVSS, EPSS and CISA KEV status when available |
-| **Daily digest** | A CVE-by-CVE summary with source counts and links, due at 09:00 IST (03:30 UTC) |
+| **Telegram alerts** | Individual CVE cards with an update timeline, plus grouped vendor notices when enabled |
+| **Daily digest** | Watchlist matches first, then other findings with source counts and links, due at 09:00 IST (03:30 UTC) |
 | **Dashboard feed** | Seven days of trends, leading sources and malware mentions, plus up to 150 recent items |
 
 ## What an alert looks like
 
-The monitor’s card renderer produced this example using fictional data.
+The monitor’s card renderer produced this example using fictional data in `all` mode. With the default settings, this advisory would go to the digest.
 
 ```text
 🆕 VENDOR ADVISORY · 🟧 HIGH
@@ -30,7 +30,9 @@ CVE-2099-0001
 🕒 15 Jan 2026, 9:30 AM IST
 ```
 
-If another outlet repeats the advisory, the monitor normally suppresses the duplicate. If a later report describes active exploitation, it can trigger a new alert. A subsequent addition to CISA’s Known Exploited Vulnerabilities (KEV) catalog triggers a separate notification with the required action and due date.
+If another outlet repeats the advisory, the monitor normally suppresses the duplicate. A later report of exploitation updates the original card and adds a dated timeline entry. A new addition to CISA’s Known Exploited Vulnerabilities (KEV) catalog gets a **fresh notification** with the required action and federal due date when available.
+
+The monitor remembers an individual card for 14 days after successful delivery or update. If the card was deleted, expired, sent before edit tracking was enabled or part of a shared vendor message, the next escalation starts a new card. Temporary edit failures stay in the retry queue.
 
 ## How it works
 
@@ -57,7 +59,7 @@ flowchart LR
 | 3 | `malware` | A malware term or family name near a CVE or in the headline |
 | 4 | `kev` | A new entry detected in the CISA KEV catalog |
 
-Malware stories without a CVE follow a separate path. The monitor can report the malware family, type and delivery method when the text contains matching terms.
+Standalone malware stories remain available to the dashboard. Telegram delivery for those stories is optional.
 
 **Enrichment.** NVD supplies vulnerability descriptions and CVSS severity. FIRST EPSS provides an exploitation probability estimate. Neither score establishes that exploitation has occurred.
 
@@ -109,7 +111,7 @@ The [workflow](.github/workflows/monitor.yml) schedules checks at minutes **07, 
 
 | Branch | File | Contents |
 | --- | --- | --- |
-| `bot-memory` | `seen.json` | Previously seen links, findings, enrichment cache, alert history and pending messages |
+| `bot-memory` | `seen.json` | Seen links, findings, enrichment cache, alert history, Telegram message IDs, timelines and pending messages |
 | `dashboard-data` | [`feed.json`](https://github.com/vigneshkumarkasani/threat-intel-monitor/blob/dashboard-data/feed.json) | Rolling dashboard export with totals, daily counts and recent findings |
 
 Each branch holds a replacement snapshot. **In a public repository, both branches are public**, including queued message text and source links. Use a private deployment for sensitive monitoring.
@@ -125,4 +127,21 @@ Each branch holds a replacement snapshot. **In a public repository, both branche
 
 Edit `feeds` in [sources.json](sources.json) to change coverage. Give each feed a unique, stable name and set its type and URL. The first successful read establishes a baseline. Update [malware_names.txt](malware_names.txt) to change name matching.
 
-The current [monitor.py](monitor.py) does not apply the `watchlist`, `grouping`, `alerts.new_cve_instant` or `malware_news.alerts` settings in the JSON file. Plain CVEs and standalone malware stories can still generate instant messages. Each escalation sends a new message. Earlier messages stay unchanged.
+### Alert preferences
+
+Edit these values in [sources.json](sources.json). A plain CVE is a mention without a stronger matching signal. The plain-CVE filter never suppresses a new KEV entry, exploitation report or malware-linked CVE.
+
+| Setting | Current default | Behavior |
+| --- | --- | --- |
+| `watchlist.terms` | Product and vendor names | Case-insensitive phrase matching across titles, summaries, NVD descriptions and KEV details. Matches get a watchlist tag and appear first in the digest. |
+| `alerts.new_cve_instant` | `watchlist_critical` | Require both a watchlist match and the CVSS threshold. Use `all` for every plain CVE or `none` for digest only. |
+| `alerts.critical_cvss` | `9.0` | Inclusive threshold in `watchlist_critical` mode. Plain CVEs without an available score go to the digest. |
+| `grouping.min_alerts_per_vendor` | `3` | Group eligible plain CVEs outside the watchlist by vendor. Set to `0` to disable. |
+| `watchlist.mute_other_new_cves` | `false` | Deliver non-watchlist plain CVE notices silently when enabled. |
+| `malware_news.alerts` | `false` | Include standalone malware stories in instant alerts and the digest when enabled. |
+
+With the default filter, non-watchlist plain CVEs appear in the digest, where vendor grouping still applies. Set the instant mode to `all` to receive those groups on Telegram during the day. Groups include up to 15 CVEs per message. Ambiguous vendor matches stay separate.
+
+## Offline tests
+
+Run `python -B -X utf8 -m unittest -v` from the repository root. The [tests](test_monitor.py) use simulated findings and Telegram responses, including delivery retries across runs. They do not send alerts or change the live state.

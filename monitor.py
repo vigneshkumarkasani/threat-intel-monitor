@@ -8,8 +8,8 @@ for new CVEs and malware, and reports them on Telegram within minutes:
       🔴 a CVE newly added to CISA's Known Exploited Vulnerabilities catalog
       🦠 a CVE linked to malware or a named malware family
       🛑 / ⚠️ a CVE reported as exploited (by a vendor, or in news/research)
-      🆕 the first time a CVE appears in any news, research or vendor source
-      🧬 a malware article, even if it names no CVE
+      🆕 new CVEs selected by alerts.new_cve_instant
+      🧬 standalone malware articles if malware_news.alerts is enabled
       💥 a public exploit, PoC, Metasploit module or Nuclei template for a CVE
     A CVE is alerted again only when its news gets more serious
     (new CVE -> exploited -> malware -> KEV), so one story copied by ten
@@ -33,6 +33,7 @@ the messages instead of sending them.
 Uses only Python's standard library: nothing to install.
 """
 
+import hmac
 import html
 import json
 import os
@@ -43,6 +44,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -219,6 +221,8 @@ def save_state(state):
                          if (parse_time(f.get("time")) or now_utc()) > cutoff_findings]
     state["alerted"] = {k: v for k, v in state.get("alerted", {}).items()
                         if (parse_time(v) or now_utc()) > cutoff_alerts}
+    state["cards"] = {c: card for c, card in state.get("cards", {}).items()
+                      if (parse_time(card.get("time")) or now_utc()) > cutoff_alerts}
     state["nvd_cache"] = dict(list(state.get("nvd_cache", {}).items())[-500:])
     state["last_run"] = now_utc().isoformat(timespec="seconds")
     STATE_FILE.write_text(json.dumps(state, indent=1, sort_keys=True), encoding="utf-8")
@@ -898,7 +902,64 @@ def score_line(cve, info, epss, kev):
     return " · ".join(bits)
 
 
-def instant_alerts(state, kev, run_id, api_key=""):
+class AlertPolicy:
+    """Notification preferences never remove source findings from the dashboard."""
+
+    def __init__(self, config):
+        watch = config.get("watchlist", {})
+        terms = [term.strip() for term in watch.get("terms", []) if term.strip()]
+        self.watch_patterns = [(term, phrase_regex([term])) for term in terms]
+        self.mute = watch.get("mute_other_new_cves", False)
+        self.vendors = [(name, phrase_regex([name] + products))
+                        for name, products in config.get("vendors", {}).items()
+                        if not name.startswith("_")]
+        self.minimum = config.get("grouping", {}).get("min_alerts_per_vendor", 0)
+        self.news = config.get("malware_news", {}).get("alerts", False)
+        alerts = config.get("alerts", {})
+        self.mode = alerts.get("new_cve_instant", "all")
+        self.cutoff = alerts.get("critical_cvss", 9.0)
+        if self.mode not in {"all", "none", "watchlist_critical"}:
+            raise ValueError("Unknown alerts.new_cve_instant mode")
+
+    def identify(self, findings, nvd, entry):
+        """Prefer CVE-specific vendor evidence over a potentially shared headline."""
+        description = nvd.get("description", "")
+        article = "\n".join(f.get(field, "") or "" for f in findings
+                            for field in ("title", "summary"))
+        product = f"{entry.get('vendorProject', '')} {entry.get('product', '')}"
+        text = "\n".join([article, description, product, entry.get("shortDescription", "")])
+        watch = next((term for term, pattern in self.watch_patterns if pattern.search(text)), "")
+        vendor = entry.get("vendorProject")
+        if not vendor and self.minimum > 0 and not watch:
+            for evidence in (description, article):
+                matches = [v for v, pattern in self.vendors if pattern.search(evidence)]
+                if matches:
+                    vendor = matches[0] if len(matches) == 1 else None
+                    break
+        return watch, vendor
+
+    def allow_plain(self, watch, score):
+        return self.mode == "all" or (self.mode == "watchlist_critical" and bool(watch)
+                                      and score is not None and score >= self.cutoff)
+
+    def batches(self, items, vendors):
+        """Group only eligible items, preserving first occurrence order."""
+        groups = defaultdict(list)
+        if self.minimum > 0:
+            for item in items:
+                if vendors.get(item):
+                    groups[vendors[item]].append(item)
+        for item in items:
+            vendor = vendors.get(item)
+            group = groups.get(vendor)
+            if group and len(group) >= self.minimum:
+                if item == group[0]:
+                    yield vendor, group
+            else:
+                yield None, [item]
+
+
+def instant_alerts(state, kev, run_id, api_key="", *, policy):
     """Turn this run's new findings into Telegram messages (dicts with text and buttons)."""
     alerted = state.setdefault("alerted", {})
     fresh = [f for f in state["findings"] if f.get("run") == run_id]
@@ -908,18 +969,16 @@ def instant_alerts(state, kev, run_id, api_key=""):
         for key, when in m.get("keys", []):
             known.setdefault(key, when)
 
-    # --- 1) decide what to alert on -------------------------------------------------
     # A CVE is alerted again only when its news gets more serious:
     # plain CVE -> exploited -> malware -> KEV. Ten copies of one story send one alert.
     best = {}
     for key in known:
         cve, _, kind = key.partition("|")
         best[cve] = max(best.get(cve, -1), KIND_RANK.get(kind, 0))
-    planned = []  # (kind of message, [findings], [(alerted key, time)] to record once delivered)
-    for f in (x for x in fresh if x["kind"] == "kev"):
-        known[f"{f['cve']}|kev"] = f["time"]
-        best[f["cve"]] = KIND_RANK["kev"]
-        planned.append(("kev", [f], [(f"{f['cve']}|kev", f["time"])]))
+    # Pick one highest-priority card per CVE, even when several feeds report
+    # different stages in one run. Shared cards must never be edited for one CVE.
+    candidates = defaultdict(list)
+    news = {}
     poc_by_link = {}
     for f in (x for x in fresh if x["kind"] == "poc"):
         key = f"{f['cve']}|poc"
@@ -928,53 +987,84 @@ def instant_alerts(state, kev, run_id, api_key=""):
         known[key] = f["time"]
         best[f["cve"]] = max(best.get(f["cve"], -1), 0)  # no separate "new CVE" card later
         poc_by_link.setdefault(f["link"], []).append(f)
-    planned += [("poc", group, [(f"{f['cve']}|poc", f["time"]) for f in group]) for group in poc_by_link.values()]
-    by_article = {}
-    for f in (x for x in fresh if x["kind"] not in ("kev", "poc")):
-        by_article.setdefault(f["link"], []).append(f)
-    for link, group in by_article.items():
-        if group[0]["kind"] == "malware_news":
-            planned.append(("malware_news", group[:1], []))
+    for f in fresh:
+        if f["kind"] == "malware_news":
+            if policy.news:
+                news.setdefault(f["link"], f)
+        elif f["kind"] in KIND_RANK:
+            candidates[f["cve"]].append(f)
+
+    def priority(f):
+        return KIND_RANK[f["kind"]], f["source_type"] in CONFIRMED_TYPES
+
+    chosen = {c: max(items, key=priority) for c, items in candidates.items()}
+    selected = [c for c, f in chosen.items() if KIND_RANK[f["kind"]] > best.get(c, -1)]
+    selected.sort(key=lambda c: priority(chosen[c]), reverse=True)
+    # Use the finite NVD budget on urgent findings and likely watchlist matches first.
+    def lookup_priority(c):
+        rank = KIND_RANK[chosen[c]["kind"]]
+        return rank, bool(policy.identify(candidates[c], {}, kev.get(c, {}))[0])
+
+    lookups = sorted(selected, key=lookup_priority, reverse=True)
+    lookups.extend(f["cve"] for group in poc_by_link.values() for f in group)
+    lookups = list(dict.fromkeys(lookups))
+    epss = epss_lookup(lookups) if lookups else {}
+    info = {c: nvd_lookup(state, c, api_key) for c in lookups[:MAX_ALERT_LOOKUPS]}
+    for f in fresh:
+        c = f.get("cve")
+        if c in info or c in epss:
+            f["cvss"] = info.get(c, {}).get("cvss")
+            f["epss"] = epss.get(c)
+
+    messages, plain, vendors, watches = [], [], {}, {}
+    for c in selected:
+        f = chosen[c]
+        watch, vendor = policy.identify(candidates[c], info.get(c, {}), kev.get(c, {}))
+        watches[c] = watch
+        if f["kind"] == "cve":
+            if policy.allow_plain(watch, info.get(c, {}).get("cvss")):
+                plain.append(c)
+                if not watch and c not in kev:
+                    vendors[c] = vendor
             continue
-        new, keys = [], []
-        for f in group:
-            rank = KIND_RANK[f["kind"]]
-            if rank > best.get(f["cve"], -1):
-                new.append(f)
-                best[f["cve"]] = rank
-                keys.append((f"{f['cve']}|{f['kind']}", f["time"]))
-        if new:
-            planned.append(("article", new, keys))
-
-    # --- 2) look up CVSS and EPSS for the CVEs we're about to report -----------------
-    cves = sorted({f["cve"] for _, group, _ in planned for f in group if f.get("cve")})
-    epss = epss_lookup(cves) if cves else {}
-    info = {}
-    for cve in cves[:MAX_ALERT_LOOKUPS]:
-        info[cve] = nvd_lookup(state, cve, api_key)
-    for _, group, _ in planned:  # keep the scores with the findings (used by the dashboard)
-        for f in group:
-            if f.get("cve"):
-                f["cvss"] = info.get(f["cve"], {}).get("cvss")
-                f["epss"] = epss.get(f["cve"])
-
-    # --- 3) write the messages ------------------------------------------------------
-    messages = []
-    for kind, group, keys in planned:
-        if kind == "kev":
-            msg = render_kev(group[0], kev, info, epss)
-        elif kind == "malware_news":
-            msg = render_malware_news(group[0])
-        elif kind == "poc":
-            msg = render_poc(group, kev, info, epss)
+        if f["kind"] == "kev":
+            msg = render_kev(f, kev, info, epss)
         else:
-            top = max(KIND_RANK[f["kind"]] for f in group)
-            msg = (render_card(group, kev, info, epss) if top == KIND_RANK["cve"]
-                   else render_detailed(group, top, kev, info, epss))
-        msg = dict(msg) if isinstance(msg, dict) else {"text": msg}
-        msg["keys"] = [list(k) for k in keys]
+            msg = render_detailed([f], KIND_RANK[f["kind"]], kev, info, epss)
+        messages.append(single_card(msg, f, watch))
+
+    for group in poc_by_link.values():
+        msg = render_poc(group, kev, info, epss)
+        msg["keys"] = [[f"{f['cve']}|poc", f["time"]] for f in group]
         messages.append(msg)
+
+    for vendor, members in policy.batches(plain, vendors):
+        if vendor:
+            # Leave room for the heading, source links and Telegram's length limit.
+            for i in range(0, len(members), 15):
+                batch = members[i:i + 15]
+                lines = [f"🆕 <b>NEW CVEs · {esc(vendor)}</b>"]
+                for c in batch:
+                    lines.append(f"{cve_link(c)} · {esc(score_line(c, info.get(c, {}), epss, kev))}")
+                messages.append({"text": "\n".join(lines), "silent": policy.mute,
+                                 "keys": [[f"{c}|cve", chosen[c]["time"]] for c in batch]})
+        else:
+            c = members[0]
+            f = chosen[c]
+            msg = single_card(render_card([f], kev, info, epss), f, watches[c])
+            msg["silent"] = policy.mute and not watches[c] and c not in kev
+            messages.append(msg)
+    for f in news.values():
+        messages.append(dict(render_malware_news(f), standalone=True))
     return messages
+
+
+def single_card(msg, finding, watch):
+    c, kind = finding["cve"], finding["kind"]
+    if watch:
+        msg["text"] = f"👀 <b>WATCHLIST · {esc(watch)}</b>\n" + msg["text"]
+    msg.update(cve=c, kind=kind, keys=[[f"{c}|{kind}", finding["time"]]])
+    return msg
 
 
 def article_buttons(link, cves, kev, source_type="news"):
@@ -1124,17 +1214,19 @@ def render_malware_news(f):
     return {"text": "\n".join(lines), "buttons": buttons}
 
 
-def build_digest(state, kev, since, api_key):
+def build_digest(state, kev, since, api_key, *, policy):
     """Group the last day's findings by CVE and write the digest messages."""
     recent = [f for f in state.get("findings", []) if (parse_time(f["time"]) or since) >= since]
-    news_only = [f for f in recent if f["kind"] == "malware_news"]
+    news_only = [f for f in recent if policy.news and f["kind"] == "malware_news"]
     recent = [f for f in recent if f["kind"] != "malware_news"]
     if not recent and not news_only:
         return [f"📋 <b>Daily threat digest · {now_utc().astimezone(IST):%d %b %Y}</b>\n"
                 "Nothing new in the last 24 hours across all sources."]
 
     by_cve = {}
+    evidence = defaultdict(list)
     for f in recent:
+        evidence[f["cve"]].append(f)
         c = by_cve.setdefault(f["cve"], {"kinds": set(), "sources": {}, "malware": set(),
                                          "confirmed": False, "ransomware": False})
         c["kinds"].add(f["kind"])
@@ -1156,14 +1248,25 @@ def build_digest(state, kev, since, api_key):
         return (c["in_kev"], c["confirmed"], "poc" in c["kinds"], len(c["sources"]), epss.get(cve, 0))
 
     ordered = sorted(by_cve.items(), key=rank, reverse=True)
-    for cve, _ in ordered[:MAX_DIGEST_LOOKUPS]:
-        by_cve[cve]["nvd"] = nvd_lookup(state, cve, api_key)
+    vendors = {}
+    for index, (cve, c) in enumerate(ordered):
+        c["nvd"] = (nvd_lookup(state, cve, api_key) if index < MAX_DIGEST_LOOKUPS
+                    else state.get("nvd_cache", {}).get(cve, {}))
+        c["watch"], vendor = policy.identify(evidence[cve], c["nvd"], kev.get(cve, {}))
+        if c["kinds"] == {"cve"} and not c["watch"] and not c["in_kev"]:
+            vendors[cve] = vendor
 
     def describe(cve, c):
         nvd = c.get("nvd") or {}
         k = kev.get(cve, {})
         product = f"{k.get('vendorProject', '')} {k.get('product', '')}".strip()
         bits = []
+        if c["watch"]:
+            bits.append(c["watch"])
+            if "malware" in c["kinds"]:
+                bits.append("malware linked")
+            if "exploited" in c["kinds"]:
+                bits.append("exploitation reported")
         if nvd.get("cvss") is not None:
             bits.append(f"CVSS {nvd['cvss']}")
         if cve in epss:
@@ -1190,7 +1293,10 @@ def build_digest(state, kev, since, api_key):
             line += "\n   " + esc(d if len(d) <= 160 else d[:157].rsplit(" ", 1)[0] + "…")
         return line
 
+    watched = [x for x in ordered if x[1]["watch"]]
+    ordered = [x for x in ordered if not x[1]["watch"]]
     sections = [
+        ("👀 Watchlist", watched),
         ("🔴 New in CISA KEV", [x for x in ordered if "kev" in x[1]["kinds"]]),
         ("🦠 Linked to malware", [x for x in ordered if "kev" not in x[1]["kinds"]
                                    and ("malware" in x[1]["kinds"] or x[1]["malware"])]),
@@ -1210,7 +1316,10 @@ def build_digest(state, kev, since, api_key):
     for title, items in sections:
         if items:
             pieces.append(f"\n<b>{title} ({len(items)})</b>")
-            pieces += [describe(cve, c) for cve, c in items]
+            for vendor, members in policy.batches([cve for cve, _ in items], vendors):
+                if vendor:
+                    pieces.append(f"<b>{esc(vendor)} · {len(members)} CVEs</b>")
+                pieces.extend(describe(cve, by_cve[cve]) for cve in members)
     if news_only:
         pieces.append(f"\n<b>📰 Malware news without a CVE ({len(news_only)})</b>")
         for f in news_only[:40]:
@@ -1244,37 +1353,101 @@ def digest_due(state):
 # Telegram
 # ---------------------------------------------------------------------------
 
-def send_telegram(token, chat_id, text, buttons=None):
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
+def send_telegram(token, chat_id, text, buttons=None, *, edit_id=None, silent=False):
+    """Return the accepted message ID, or None to keep this delivery queued."""
     fields = {"chat_id": chat_id, "text": text[:4096], "parse_mode": "HTML",
               "disable_web_page_preview": "true"}
-    if buttons:  # one row of tap-able link buttons under the message
+    if buttons:
         fields["reply_markup"] = json.dumps(
             {"inline_keyboard": [[{"text": label, "url": u} for label, u in buttons]]})
-    payload = urllib.parse.urlencode(fields).encode()
+    if edit_id:
+        fields["message_id"] = edit_id
+    elif silent:
+        fields["disable_notification"] = "true"
     for _ in range(3):
+        method = "editMessageText" if "message_id" in fields else "sendMessage"
+        url = f"https://api.telegram.org/bot{token}/{method}"
+        payload = urllib.parse.urlencode(fields).encode()
         try:
-            urllib.request.urlopen(urllib.request.Request(url, data=payload), timeout=30)
-            return True
+            with urllib.request.urlopen(urllib.request.Request(url, data=payload), timeout=30) as res:
+                response = json.load(res)
+            if response.get("ok"):
+                return response["result"]["message_id"]
+            return None
         except urllib.error.HTTPError as err:
-            body = err.read().decode(errors="replace")
-            if err.code == 429:  # Telegram says "slow down"
-                wait = json.loads(body).get("parameters", {}).get("retry_after", 5)
+            with err:
+                body = err.read().decode(errors="replace")
+            error = body.lower()
+            if err.code == 429:
+                try:
+                    wait = int(json.loads(body).get("parameters", {}).get("retry_after", 5))
+                except (ValueError, TypeError):
+                    wait = 5
                 time.sleep(wait + 1)
                 continue
-            if err.code == 400 and fields.get("parse_mode"):
-                # Telegram couldn't read the formatting: resend as plain text so the alert isn't lost
-                log(f"Telegram rejected the formatting ({body[:120]}), resending as plain text")
-                fields.pop("parse_mode")
-                fields["text"] = html.unescape(re.sub(r"<[^>]+>", "", fields["text"]))
-                payload = urllib.parse.urlencode(fields).encode()
-                continue
-            log(f"Telegram error {err.code}: {body}")
-            return False
-        except urllib.error.URLError as err:
-            log(f"Telegram connection error: {err}")
+            if err.code == 400:
+                if "message_id" in fields:
+                    if "message is not modified" in error:
+                        return edit_id
+                    if any(reason in error for reason in ("message to edit not found",
+                                                          "message can't be edited",
+                                                          "message can not be edited",
+                                                          "message_id_invalid")):
+                        fields.pop("message_id")
+                        continue
+                if fields.get("parse_mode") and "parse" in error:
+                    fields.pop("parse_mode")
+                    fields["text"] = html.unescape(re.sub(r"<[^>]+>", "", fields["text"]))
+                    continue
+            log(f"Telegram {method} failed (HTTP {err.code})")
+            return None
+        except (OSError, ValueError, KeyError, TypeError):
+            log(f"Telegram {method} request failed")
             time.sleep(3)
-    return False
+    return None
+
+
+def card_tag(token, chat_id, cve, message_id):
+    # Bind the ID to this bot, chat and CVE without publishing the chat ID.
+    data = f"card:{chat_id}:{cve}:{message_id}".encode()
+    return hmac.digest(token.encode(), data, "sha256").hex()
+
+
+def deliver(state, msg, token, chat_id):
+    cve = msg.get("cve")
+    kind = msg.get("kind")
+    card = state.get("cards", {}).get(cve, {}) if cve else {}
+    edit_id = None
+    history = []
+    if card:
+        saved = parse_time(card.get("time"))
+        mid = card.get("id")
+        if (mid and saved and now_utc() - saved < timedelta(days=ALERT_REPEAT_DAYS)
+                and hmac.compare_digest(card.get("tag", ""), card_tag(token, chat_id, cve, mid))):
+            if KIND_RANK[card["kind"]] > KIND_RANK[kind]:
+                return True  # A more recent escalation superseded this queued retry.
+            history = card.get("history", [])
+            if kind != "kev":
+                edit_id = mid
+    text = msg["text"]
+    if cve:
+        labels = {"cve": "New CVE", "exploited": "Exploitation reported",
+                  "malware": "Malware linked", "kev": "Added to KEV"}
+        date = (parse_time(msg["keys"][0][1]) or now_utc()).astimezone(IST)
+        history = history + [f"{date:%d %b %H:%M} · {labels[kind]}"]
+        if len(history) > 1:
+            text += "\n\n<b>Timeline · IST</b>\n" + esc("\n".join(history))
+    message_id = send_telegram(token, chat_id, text, msg.get("buttons"),
+                               edit_id=edit_id, silent=msg.get("silent", False))
+    if not message_id:
+        return False
+    if cve:
+        state.setdefault("cards", {})[cve] = {
+            "id": message_id, "tag": card_tag(token, chat_id, cve, message_id),
+            "kind": kind, "time": now_utc().isoformat(), "history": history,
+        }
+    return True
+
 
 
 # ---------------------------------------------------------------------------
@@ -1290,6 +1463,7 @@ def main():
         log("DRY-RUN: Telegram settings not found, messages will be printed only")
 
     config = json.loads(SOURCES_FILE.read_text(encoding="utf-8"))
+    policy = AlertPolicy(config)
     state = load_state()
     brand_new = not state
     state.setdefault("findings", [])
@@ -1318,7 +1492,7 @@ def main():
         log("This run is already slow: skipping Bluesky, X and GitHub until the next run")
 
     nvd_budget(NVD_BUDGET_ALERTS)
-    messages = instant_alerts(state, kev, run_id, nvd_key)
+    messages = instant_alerts(state, kev, run_id, nvd_key, policy=policy)
     if len(messages) > MAX_INSTANT_ALERTS_PER_RUN:
         extra = messages[MAX_INSTANT_ALERTS_PER_RUN:]
         messages = messages[:MAX_INSTANT_ALERTS_PER_RUN]
@@ -1339,7 +1513,7 @@ def main():
         since = parse_time(state.get("last_digest_time")) or (now_utc() - timedelta(days=1))
         since = max(since, now_utc() - timedelta(days=1, hours=2))
         nvd_budget(NVD_BUDGET_DIGEST)
-        messages += build_digest(state, kev, since, nvd_key)
+        messages += build_digest(state, kev, since, nvd_key, policy=policy)
         state["last_digest"] = now_utc().astimezone(IST).date().isoformat()
         state["last_digest_time"] = now_utc().isoformat(timespec="seconds")
 
@@ -1349,6 +1523,8 @@ def main():
     now_iso = now_utc().isoformat(timespec="seconds")
     queue = []
     for m in state.get("outbox", []):
+        if m.get("standalone") and not policy.news:
+            continue
         age = now_utc() - (parse_time(m.get("queued")) or now_utc())
         if age > timedelta(hours=OUTBOX_MAX_HOURS):
             log("Dropping an undelivered message older than "
@@ -1372,7 +1548,7 @@ def main():
                 print("   " + "  ".join(f"[ {label} ]" for label, _ in m["buttons"]))
             ok = True
         else:
-            ok = send_telegram(token, chat_id, m["text"], m.get("buttons"))
+            ok = deliver(state, m, token, chat_id)
         if ok:
             sent += 1
             for key, when in m.get("keys", []):  # save_state() rebuilds this dict, so look it up each time
