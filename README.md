@@ -1,110 +1,128 @@
 # Threat Intel Monitor
 
-A personal early-warning feed for vulnerability intelligence. Every 5 minutes it checks over 34 news, research, vendor, government, exploit and social sources, plus the CISA KEV catalog. It sends a Telegram alert within minutes of publication whenever:
+[![Monitor workflow](https://github.com/vigneshkumarkasani/threat-intel-monitor/actions/workflows/monitor.yml/badge.svg)](https://github.com/vigneshkumarkasani/threat-intel-monitor/actions/workflows/monitor.yml)
 
-- a **new CVE** appears in any news, research, vendor or government source,
-- a CVE is reported **exploited**, or **linked to malware**,
-- a **malware article** is published, even with no CVE, or
-- CISA adds a CVE to the **KEV catalog**.
+[Seven-day feed (JSON)](https://raw.githubusercontent.com/vigneshkumarkasani/threat-intel-monitor/dashboard-data/feed.json) · [Source configuration](sources.json) · [Local preview](#local-preview) · [Deployment](#deployment)
 
-A daily digest at 9:00 AM IST ranks the last 24 hours by urgency, and a live dashboard on my portfolio shows the last 7 days. It runs on GitHub Actions, triggered by cron-job.org, so no computer needs to stay on.
+A Python monitor for tracking how the evidence around a CVE changes. It reads public advisories and threat reports, flags possible malware links and exploitation reports, and sends Telegram alerts with links back to the source.
 
-## Sources
+I built it around one question I ask during daily triage. **Which vulnerabilities need another look since my last review?**
 
-| Type | Sources |
-|---|---|
-| Exploitation catalog | CISA Known Exploited Vulnerabilities (KEV) |
-| News | The Hacker News, BleepingComputer, SecurityWeek, Help Net Security, Dark Reading, The Record, Cyber Security News, GBHackers, Infosecurity Magazine |
-| Threat research | Google Threat Intelligence (Mandiant), Unit 42, Rapid7, watchTowr Labs, Cisco Talos, Microsoft Security Blog, Kaspersky Securelist, Check Point Research, Huntress, SANS ISC, AWS Security Blog, Sophos |
-| Vendor advisories | Cisco, Fortinet PSIRT, Palo Alto Networks, Google Chrome Releases, Oracle, GitHub Advisory Database (critical and high) |
-| Government | Canadian Centre for Cyber Security (advisories for most major vendors), CERT-EU |
-| Social | Mastodon (#cve, #zeroday, #ransomware, #malware, #threatintel), Bluesky; optional X/Twitter (paid) |
-| Enrichment | NVD (CVSS, description), FIRST EPSS (exploit probability) |
+| Output | What you get |
+| --- | --- |
+| **Telegram alerts** | New findings grouped by article, with CVSS, EPSS and CISA KEV status when available |
+| **Daily digest** | A CVE-by-CVE summary with source counts and links, due at 09:00 IST (03:30 UTC) |
+| **Dashboard feed** | Seven days of trends, leading sources and malware mentions, plus up to 150 recent items |
 
-Feeds are listed in `sources.json`. To add one, copy a line and change the name, type and URL. PoC and public-exploit sources are switched off. The GitHub advisory database uses GitHub's official API with the token Actions provides automatically.
+## What an alert looks like
 
-## Alerts
+The monitor’s card renderer produced this example using fictional data.
 
-| Alert | Style | Meaning |
-|---|---|---|
-| 🔴 New in CISA KEV | Compact, fresh message | CISA confirms exploitation; shows product, due date, required action, ransomware use |
-| 🦠 Malware linked to CVE | Compact, edits the CVE's message | A CVE mentioned alongside malware or a named family (Qilin, XMRig, Cobalt Strike…) |
-| 🛑 Vendor / government confirms exploitation | Compact, edits the CVE's message | An official advisory says it is exploited |
-| ⚠️ Exploitation reported | Compact | News, research or social posts report in-the-wild exploitation |
-| 🧬 Malware activity, no CVE | Threat profile | Family, type (ransomware, infostealer, botnet…), delivery method (phishing, ClickFix, malicious packages…). **Off by default**: set `malware_news.alerts` to `true` in `sources.json` to get these alerts and the digest section |
-| 🆕 New CVE | Compact (watchlist and critical only; otherwise digest) | First time a CVE appears in any source |
+```text
+🆕 VENDOR ADVISORY · 🟧 HIGH
+━━━━━━━━━━━━━━━━━━
+Example Vendor releases a security update for Example Server
 
-### Message style
+CVE-2099-0001
+📊 CVSS 8.1 (High) · EPSS 2.4% · not in KEV
 
-- **Compact cards.** Every CVE alert is about four lines: the icon, CVE id and product; what happened plus CVSS, EPSS and KEV facts; a one-sentence summary; and the source with a count of other sources. Buttons open the article, NVD and the KEV catalog. A `👀` in front means a watchlist product.
-- **One message per CVE, edited in place.** The first urgent alert for a CVE is sent once. When the story escalates (exploited, then malware, then a public exploit), the bot quietly **edits that same message** and adds a line to a timeline at the bottom. No new notification, no repeat. When the CVE is added to **CISA KEV**, you get a **fresh message with a sound**, carrying the whole timeline. Messages are edited for 14 days (`THREAD_DAYS`); if you delete one, the next update arrives as a new message.
-- **Plain new CVEs wait for the digest.** A CVE with no sign of exploitation yet only gets an instant alert if it is a **watchlist product with CVSS 9.0 or higher**. Everything else is in the daily digest. Change this with `alerts.new_cve_instant` in `sources.json`: `watchlist_critical` (default), `all`, or `none`; `alerts.critical_cvss` sets the cut-off. Exploited, malware, KEV and public-exploit alerts are never affected.
-- **One-line digest.** Each CVE is one line (id, vendor, CVSS, KEV or malware or exploited, EPSS, source count, and a ↗ link to the first source). Vendors with several CVEs get one heading and at most six lines.
+📰 Example Vendor
+🕒 15 Jan 2026, 9:30 AM IST
+```
 
-A CVE is alerted again only when its news gets more serious: new CVE, then exploited, then malware, then KEV. When ten sites copy one story, you get one alert. Social media alerts only on exploitation or malware, because bots there announce every CVE.
+If another outlet repeats the advisory, the monitor normally suppresses the duplicate. If a later report describes active exploitation, it can trigger a new alert. A subsequent addition to CISA’s Known Exploited Vulnerabilities (KEV) catalog triggers a separate notification with the required action and due date.
 
-## Watchlist, vendor grouping and quiet mode
+## How it works
 
-All three are controlled from `sources.json`.
+```mermaid
+flowchart LR
+    A["Feeds and advisories"] --> B["Extract CVEs and classify mentions"]
+    B --> D["Group and deduplicate"]
+    C["CISA KEV changes"] --> D
+    D --> E["Enrich with NVD and EPSS"]
+    E --> F["Telegram alerts and digest"]
+    E --> G["Dashboard JSON"]
+```
 
-- **Watchlist** (`watchlist.terms`): when a CVE's headline, summary, NVD description or KEV entry mentions one of these products, its alert starts with `👀 WATCHLIST: <term>` and the CVE gets its own first section in the daily digest. Matching ignores case and needs whole words. You can add more terms without editing the file through the optional `WATCHLIST` secret (comma separated). That keeps them out of a public repo.
-- **Vendor grouping** (`grouping.min_alerts_per_vendor`, default 3): when one run brings that many plain new-CVE alerts for the same vendor (not exploited, no malware, not KEV), they are sent as one `NEW CVEs · <vendor>` message, watchlist or not. In the digest, a vendor with that many CVEs gets one heading and one short line per CVE (the first 6, then a count). The watchlist tag names each vendor once, never every product. Set it to `0` to turn grouping off. Vendors are recognised from the `vendors` list (the vendor name or any of its products).
-- **Quiet mode** (`watchlist.mute_other_new_cves`): when `true`, plain new-CVE cards from outside your watchlist arrive without a notification sound. Exploited, malware, KEV and watchlist alerts always make a sound.
-- **🆕 not in NVD yet**: shown instead of the CVSS score when NVD has no record of the CVE yet, which usually means it is brand new.
+**Collection.** The checked-in [source list](sources.json) contains 33 feeds across research, news, vendor advisories, government bulletins and Mastodon. The monitor separately checks CISA KEV and high- and critical-severity entries in the GitHub Advisory Database. Bluesky and X are optional.
 
-## Accuracy rules
+**Classification.** The [classifier](monitor.py) checks the headline and up to two sentences on either side of a CVE mention within the same paragraph. It filters some denials and hypothetical statements and checks [known malware names](malware_names.txt). Social posts that only announce a CVE are skipped.
 
-Malware and exploitation words only count within a couple of sentences of the CVE, in the same paragraph. The bot ignores:
+**Notification priority.** For a previously alerted CVE, the monitor compares the new finding with the highest category it remembers. Higher numbers can trigger another notification. They do not measure confidence in a claim.
 
-- **Denials:** "no evidence it was exploited", "not in the KEV catalog"
-- **Hypotheticals:** "could allow an attacker to install malware"
-- **Related-story links:** an unrelated ransomware headline lower on the page
+| Priority | Label | What triggered it |
+| --- | --- | --- |
+| 1 | `cve` | A CVE mention without a stronger matching signal |
+| 2 | `exploited` | Language suggesting exploitation in the wild |
+| 3 | `malware` | A malware term or family name near a CVE or in the headline |
+| 4 | `kev` | A new entry detected in the CISA KEV catalog |
 
-## Live dashboard
+Malware stories without a CVE follow a separate path. The monitor can report the malware family, type and delivery method when the text contains matching terms.
 
-After each run the bot writes `feed.json` (the last 7 days of findings plus summary numbers) to the `dashboard-data` branch. That branch holds a single commit that is replaced every run, so it never builds up history. My portfolio page reads it to show the week's findings, top malware families and busiest sources.
+**Enrichment.** NVD supplies vulnerability descriptions and CVSS severity. FIRST EPSS provides an exploitation probability estimate. Neither score establishes that exploitation has occurred.
 
-## Setup
+> [!IMPORTANT]
+> Review the linked source before attributing activity to a malware family or reporting confirmed exploitation. Headline matches apply to every CVE in an article, so a report covering several vulnerabilities can produce a false association. The digest also uses source type as a shortcut for confirmation. A missing score or failed KEV lookup can leave a card incomplete.
 
-Required secrets (**Settings → Secrets and variables → Actions**):
+## Local preview
 
-- `TELEGRAM_BOT_TOKEN`, from [@BotFather](https://t.me/BotFather)
-- `TELEGRAM_CHAT_ID`: message your bot, then open `https://api.telegram.org/bot<TOKEN>/getUpdates`
+Use Python 3 with internet access. The script uses only the standard library. From the repository root, copy the three input files into a new directory so the preview has its own alert history. Leave both Telegram environment variables unset.
 
-Optional secrets:
+**PowerShell**
 
-| Secret | Turns on | Cost |
-|---|---|---|
-| `NVD_API_KEY` | Faster CVSS lookups ([request one](https://nvd.nist.gov/developers/request-an-api-key)) | Free |
-| `WATCHLIST` | Extra watchlist terms on top of `sources.json`, e.g. `Fortinet,Ivanti` | Free |
-| `BLUESKY_HANDLE` + `BLUESKY_APP_PASSWORD` | Bluesky search every 15 minutes | Free |
-| `X_BEARER_TOKEN` | X/Twitter search for CVE posts about exploitation or malware | About $0.005 per post read; capped by `max_reads_per_day` in `sources.json` |
+```powershell
+New-Item -ItemType Directory -Path monitor-preview
+Copy-Item monitor.py, sources.json, malware_names.txt -Destination monitor-preview
+python -X utf8 monitor-preview/monitor.py
+```
 
-Run it once from **Actions → Threat Intel Monitor → Run workflow**. Tick **Send the daily digest now** to see a digest immediately.
+**macOS and Linux**
 
-## How it runs
+```sh
+mkdir monitor-preview
+cp monitor.py sources.json malware_names.txt monitor-preview/
+python3 -X utf8 monitor-preview/monitor.py
+```
 
-- **Schedule:** cron-job.org starts the workflow every 20 minutes through GitHub's API. GitHub's own schedule is kept as a backup. The workflow's concurrency setting stops runs from overlapping.
-- **Memory:** `seen.json` is kept in GitHub's cache between runs and backed up to the repo about once a day.
-- **First read:** the first time a source is read, its existing items are saved without alerting, so there's no flood of old stories.
-- **Testing:** run `python3 monitor.py` without secrets to print messages instead of sending them.
+The first run records the existing KEV catalog and feed backlogs and prints a startup summary. Repeat the **Python command** to check for new items. Without Telegram credentials, the monitor prints messages but still makes network requests and writes local state. Keep the preview directory out of commits.
 
-## Reliability
+## Deployment
 
-- **Feeds are downloaded in parallel** with a 15-second limit each, so a slow site can't hold up the run. Any error from one feed (timeouts, dropped connections, broken XML) skips just that feed.
-- **Every source is isolated.** If KEV, a feed, Bluesky, X or GitHub fails, the others still run. Optional sources are skipped if a run is already slow.
-- **NVD has a time budget** (90 seconds for instant alerts, 120 for the digest) and is skipped after three failures in a row. When NVD is down, alerts still go out, just without CVSS.
-- **Nothing is marked as alerted until Telegram accepts the message.** Undelivered messages wait in an outbox inside `seen.json` and are retried on later runs for up to 12 hours. The outbox is saved before and after each message, so a run that's cut short neither loses alerts nor sends them twice.
-- **Article links are remembered for 45 days by date**, so old stories in slow-moving feeds never come back as new.
-- **Memory is always saved**, even when a run fails or times out. The script stops at 11 minutes so there's time to save.
-- **You're told when something breaks:** a failed or cut-short run sends a short Telegram warning (at most about one an hour) with a link to the run.
+1. Use your own repository with Actions enabled. Review the [active workflow](.github/workflows/monitor.yml) and allow it to write repository contents for the two output branches below.
+2. For a fresh installation, start with an empty JSON object (`{}`) in `seen.json` before the first run. An existing state file can carry over another deployment’s alert history.
+3. Add the required values under **Settings → Secrets and variables → Actions**. Start a chat with your Telegram bot before testing delivery.
+4. Open **Actions → Threat Intel Monitor → Run workflow**. Check the run log for the number of feeds read and confirm that the startup message arrives. On a later run, select **Send the daily digest now** to preview the digest.
 
-## Files
+| Actions secret | Purpose |
+| --- | --- |
+| `TELEGRAM_BOT_TOKEN` | Bot token issued by [BotFather](https://t.me/BotFather) |
+| `TELEGRAM_CHAT_ID` | Destination chat for alerts and digests |
+| `NVD_API_KEY` | Optional [NVD key](https://nvd.nist.gov/developers/request-an-api-key) for enrichment |
+| `BLUESKY_HANDLE` and `BLUESKY_APP_PASSWORD` | Optional Bluesky search |
+| `X_BEARER_TOKEN` | Optional X search, subject to API access and usage charges |
 
-| File | What it is |
-|---|---|
-| `monitor.py` | The script (Python standard library only) |
-| `sources.json` | Feeds, GitHub and social media settings |
-| `malware_names.txt` | Malware families and groups to recognise |
-| `.github/workflows/monitor.yml` | Schedule, memory, dashboard publishing and daily backup |
-| `seen.json` | Created automatically: what has been reported, plus any messages waiting to be delivered |
+GitHub Actions supplies `GITHUB_TOKEN` for the workflow. Keep bot credentials and API keys in secrets, outside the source files.
+
+### Schedule and storage
+
+The [workflow](.github/workflows/monitor.yml) schedules checks at minutes **07, 27 and 47** of each hour. This deployment also uses an external scheduler to dispatch runs roughly every five minutes. A fork inherits the 20-minute schedule only. The digest runs on the first eligible check at or after 09:00 IST.
+
+| Branch | File | Contents |
+| --- | --- | --- |
+| `bot-memory` | `seen.json` | Previously seen links, findings, enrichment cache, alert history and pending messages |
+| `dashboard-data` | [`feed.json`](https://github.com/vigneshkumarkasani/threat-intel-monitor/blob/dashboard-data/feed.json) | Rolling dashboard export with totals, daily counts and recent findings |
+
+Each branch holds a replacement snapshot. **In a public repository, both branches are public**, including queued message text and source links. Use a private deployment for sensitive monitoring.
+
+### Operating limits
+
+- **Coverage.** Up to ten feeds download concurrently. Individual feed failures are logged. Check the final feed count in the [run logs](https://github.com/vigneshkumarkasani/threat-intel-monitor/actions) because a successful run can still have missing sources.
+- **Delivery.** Each run caps instant alerts at 30 before an overflow notice. Failed messages remain eligible for retry for up to 12 hours.
+- **Retention.** Findings are kept for seven days, alert history for 14 days and article links for up to 45 days, capped at 60,000 links.
+- **Dashboard counts.** The export keeps the latest item per CVE and category, or per link and category for stories without a CVE. Daily totals count findings, so they can exceed the number of displayed items.
+
+## Customization
+
+Edit `feeds` in [sources.json](sources.json) to change coverage. Give each feed a unique, stable name and set its type and URL. The first successful read establishes a baseline. Update [malware_names.txt](malware_names.txt) to change name matching.
+
+The current [monitor.py](monitor.py) does not apply the `watchlist`, `grouping`, `alerts.new_cve_instant` or `malware_news.alerts` settings in the JSON file. Plain CVEs and standalone malware stories can still generate instant messages. Each escalation sends a new message. Earlier messages stay unchanged.
