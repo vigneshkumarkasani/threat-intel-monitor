@@ -2,7 +2,7 @@
 
 [![Monitor workflow](https://github.com/vigneshkumarkasani/threat-intel-monitor/actions/workflows/monitor.yml/badge.svg)](https://github.com/vigneshkumarkasani/threat-intel-monitor/actions/workflows/monitor.yml)
 
-[Seven-day feed (JSON)](https://raw.githubusercontent.com/vigneshkumarkasani/threat-intel-monitor/dashboard-data/feed.json) · [Confidence scoring](#confidence-scoring) · [Benchmark results](evaluation/RESULTS.md) · [Local preview](#local-preview) · [Deployment](#deployment)
+[Seven-day feed (JSON)](https://raw.githubusercontent.com/vigneshkumarkasani/threat-intel-monitor/dashboard-data/feed.json) · [Confidence scoring](#confidence-scoring) · [Validation report](evaluation/VALIDATION.md) · [Local preview](#local-preview) · [Deployment](#deployment)
 
 A Python monitor for tracking how the evidence around a CVE changes. It reads public advisories and threat reports, flags possible malware links and exploitation reports, and sends Telegram alerts with links back to the source.
 
@@ -48,7 +48,7 @@ flowchart LR
 
 **Collection.** The checked-in [source list](sources.json) contains 33 feeds across research, news, vendor advisories, government bulletins and Mastodon. The monitor separately checks CISA KEV and high- and critical-severity entries in the GitHub Advisory Database. Bluesky and X are optional.
 
-**Classification.** The [classifier](monitor.py) checks the headline and up to two sentences on either side of a CVE mention within the same paragraph. It filters some denials and hypothetical statements and checks [known malware names](malware_names.txt). Social posts that only announce a CVE are skipped.
+**Classification.** The [classifier](monitor.py) looks for reported activity near each CVE. It separates contrasting clauses, limits evidence transfer between CVEs and handles lists introduced by a shared advisory. A short follow-up referring to the same flaw or its payload can contribute evidence. A zero-day label or published exploit alone does not establish an attack. Social posts that only announce a CVE are skipped.
 
 **Notification priority.** For a previously alerted CVE, the monitor compares the new finding with the highest category it remembers. Higher numbers can trigger another notification. They do not measure confidence in a claim.
 
@@ -85,7 +85,9 @@ The digest keeps the highest score for each claim per CVE. Repeated stories do n
 
 ## Classification accuracy
 
-The [benchmark report](evaluation/RESULTS.md) includes accuracy, per-class precision, recall and F1, macro F1, a confusion matrix and every missed case. Run `python -X utf8 evaluate.py` to reproduce it. The [classification checks](.github/workflows/evaluation.yml) publish results in the GitHub Actions summary and check the report against the current classifier.
+On a [held-out historical sample](evaluation/VALIDATION.md) of 72 news reports, the classifier correctly labeled **73 of 76 report–CVE pairs (96.1%)**, up from 70 of 76 (92.1%). Macro F1 was **96.2%**. It detected 17 of 20 exploitation reports. The three misses matter for triage. These results apply to a single publisher’s headlines and excerpts, with labels assigned by an AI reviewer.
+
+The [synthetic benchmark](evaluation/RESULTS.md) includes accuracy, per-class precision, recall and F1, macro F1, a confusion matrix and every missed case. Run `python -X utf8 evaluate.py` to reproduce it. The [classification checks](.github/workflows/evaluation.yml) publish synthetic results and check both saved reports for consistency. Replaying the historical sample requires the [original Atom inputs](evaluation/VALIDATION.md#replay-the-historical-sample).
 
 The [36 synthetic cases](evaluation/cases.jsonl) target three labels and include negations, multi-CVE reports and ambiguous headlines. They test classification behavior. They cannot establish accuracy on production traffic, overall feed coverage or the calibration of the confidence weights.
 

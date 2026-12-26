@@ -11,6 +11,7 @@ import monitor
 
 CLASSES = ("cve", "exploited", "malware")
 CASES = Path(__file__).parent / "evaluation" / "cases.jsonl"
+HOLDOUT = CASES.with_name("holdout.jsonl")
 
 
 def read_rows(path):
@@ -31,6 +32,28 @@ def benchmark(path):
     for key, row in read_rows(path).items():
         cve = row.get("cve", "CVE-2099-1001").upper()
         cues = monitor.analyse_article(row.get("title", ""), row.get("body", "")).get(cve)
+        predicted = "missed" if cues is None else monitor.classify(cues)
+        results.append((key, row["expected"], predicted))
+    return results
+
+
+def input_hash(title, body):
+    """Detect publisher edits without redistributing article text."""
+    return hashlib.sha256((title + "\0" + body).encode("utf-8")).hexdigest()
+
+
+def archive_results(pages, manifest=HOLDOUT):
+    """Replay all labeled report/CVE pairs. Reject incomplete or edited input."""
+    articles = {}
+    for page in pages:
+        for title, link, body in monitor.parse_feed(page.read_bytes()):
+            articles[link] = (title, body)
+    results = []
+    for key, row in read_rows(manifest).items():
+        article = articles.get(row["link"])
+        if not article or input_hash(*article) != row["sha256"]:
+            raise ValueError(f"Missing or changed article for {key}. Use the original feed pages.")
+        cues = monitor.analyse_article(*article).get(row["cve"])
         predicted = "missed" if cues is None else monitor.classify(cues)
         results.append((key, row["expected"], predicted))
     return results
@@ -88,11 +111,15 @@ def metrics(results):
     return matrix, scores, correct
 
 
-def report(results, total=None):
+def report(results, total=None, *, archive=False):
     matrix, scores, correct = metrics(results)
     n = len(results)
     macro = sum(row[3] for row in scores.values()) / len(CLASSES)
-    if total is None:
+    if archive:
+        lines = ["# Historical report replay", "",
+                 "The Hacker News · June–September 2024 · headline and Atom excerpt only.",
+                 "The labels describe what the text reports about the specified CVE."]
+    elif total is None:
         lines = ["# Synthetic classification benchmark", "",
                  "These hand-written examples test the classifier on a target CVE in each text. "
                  "They do not estimate live accuracy or calibrate confidence scores."]
@@ -122,12 +149,16 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--cases", type=Path, help="Alternative JSONL case set")
     mode.add_argument("--snapshot", type=Path, help="Saved dashboard feed.json")
+    mode.add_argument("--archive", type=Path, nargs="+", help="Local Atom XML pages for the historical replay")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--export", type=Path, help="Create a new blind review JSONL")
     action.add_argument("--labels", type=Path, help="Score a fully reviewed JSONL")
     args = parser.parse_args()
     if bool(args.snapshot) != bool(args.export or args.labels):
         parser.error("Use --snapshot with either --export or --labels")
+    if args.archive:
+        print(report(archive_results(args.archive), archive=True), end="")
+        return
     if not args.snapshot:
         print(report(benchmark(args.cases or CASES)), end="")
         return

@@ -15,8 +15,7 @@ class EvidenceTests(unittest.TestCase):
             ("CVE-2099-1001 is actively exploited.", 70),
             ("CVE-2099-1001 was fixed. Active exploitation was observed.", 40),
             ("CVE-2099-1001 and CVE-2099-1002 are actively exploited.", 40),
-            ("A zero-day affects CVE-2099-1001.", 40),
-            ("CVE-2099-1001 could be actively exploited.", 40),
+            ("CVE-2099-1001 may have been exploited.", 40),
         ]:
             with self.subTest(body=body):
                 state = {"findings": []}
@@ -24,6 +23,35 @@ class EvidenceTests(unittest.TestCase):
                 for item in state["findings"]:
                     self.assertEqual(m.confidence(item, {})["score"], score)
                 self.assertTrue(state["findings"])
+
+    def test_risk_or_public_code_alone_is_not_observed_use(self):
+        for text in ["A zero-day affects CVE-2099-1001.",
+                     "CVE-2099-1001 could be actively exploited.",
+                     "A public exploit for CVE-2099-1001 exists in the wild.",
+                     "CVE-2099-1001 might allow the deployment of LockBit.",
+                     "No in-the-wild exploitation of CVE-2099-1001 is known."]:
+            with self.subTest(text=text):
+                result = m.analyse_article("", text)["CVE-2099-1001"]
+                self.assertEqual(m.classify(result), "cve")
+                self.assertFalse(result["direct"])
+
+    def test_comparisons_and_boundaries(self):
+        for text in ["CVE-2099-1001 is actively exploited, while CVE-2099-1002 is under review.",
+                     "Attackers used CVE-2099-1001. Separately, CVE-2099-1002 was fixed.",
+                     "CVE-2099-1001 is actively exploited and is a variant of CVE-2099-1002."]:
+            with self.subTest(text=text):
+                result = m.analyse_article("", text)
+                self.assertEqual(m.classify(result["CVE-2099-1001"]), "exploited")
+                self.assertEqual(m.classify(result["CVE-2099-1002"]), "cve")
+
+    def test_shared_claim_in_list_is_indirect(self):
+        body = ("Two flaws are actively exploited. The flaws are listed below.\n\n"
+                "CVE-2099-1001 and CVE-2099-1002")
+        result = m.analyse_article("", body)
+        self.assertEqual(len(result), 2)
+        for item in result.values():
+            self.assertEqual(m.classify(item), "exploited")
+            self.assertFalse(item["direct"])
 
     def test_kev_does_not_confirm_malware(self):
         item = dict(kind="malware", cve="CVE-2099-1001", source_type="social",
@@ -85,6 +113,33 @@ class MeasurementTests(unittest.TestCase):
     def test_published_report_matches_current_classifier(self):
         expected = (ev.CASES.parent / "RESULTS.md").read_text(encoding="utf-8")
         self.assertEqual(ev.report(ev.benchmark(ev.CASES)), expected)
+
+    def test_historical_report_and_baseline(self):
+        rows = ev.read_rows(ev.HOLDOUT)
+        self.assertEqual(len(rows), 76)
+        self.assertEqual(len({item["link"] for item in rows.values()}), 72)
+        self.assertEqual(len({(item["link"], item["cve"]) for item in rows.values()}), len(rows))
+        results = [(key, item["expected"], item["prediction"]) for key, item in rows.items()]
+        self.assertEqual(sum(x["expected"] == x["baseline"] for x in rows.values()), 70)
+        expected = ev.HOLDOUT.with_name("REPLAY.md").read_text(encoding="utf-8")
+        self.assertEqual(ev.report(results, archive=True), expected)
+
+    def test_replay_scores_the_text_and_rejects_drift(self):
+        with TemporaryDirectory() as d:
+            page = Path(d) / "feed.xml"
+            labels = Path(d) / "labels.jsonl"
+            title = "CVE-2099-1001 is actively exploited"
+            row = dict(id="one", cve="CVE-2099-1001", link="https://example.org",
+                       expected="exploited", prediction="cve", sha256=ev.input_hash(title, ""))
+            labels.write_text(json.dumps(row), encoding="utf-8")
+            xml = f"<rss><channel><item><title>{title}</title><link>https://example.org</link></item></channel></rss>"
+            page.write_text(xml, encoding="utf-8")
+            self.assertEqual(ev.archive_results([page], labels), [("one", "exploited", "exploited")])
+            page.write_text(xml.replace("actively", "possibly"), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                ev.archive_results([page], labels)
+            with self.assertRaises(ValueError):
+                ev.archive_results([], labels)
 
 
 if __name__ == "__main__":
