@@ -1,5 +1,7 @@
 # Historical classification validation
 
+These results describe [version 2ec28a5](https://github.com/vigneshkumarkasani/threat-intel-monitor/tree/2ec28a59615a63388db878d79e9d544c6659bd40). See the [three-publisher evaluation](MULTISOURCE.md) for the revised classifier.
+
 **73 of 76 report–CVE pairs correct (96.1%) · 96.2% macro F1**
 
 The previous [classifier](https://github.com/vigneshkumarkasani/threat-intel-monitor/tree/ad5a1690db52e88ac748588421105694db7ec8be) got 70 of those 76 pairs right (92.1% accuracy, 92.6% macro F1). The change corrected four previous errors and introduced one new error. Three exploitation reports still went to the plain-CVE category.

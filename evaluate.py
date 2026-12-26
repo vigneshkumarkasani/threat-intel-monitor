@@ -1,4 +1,4 @@
-"""Offline evaluation of synthetic examples or independently labeled feed snapshots."""
+"""Offline evaluation of synthetic examples and labeled feed snapshots."""
 
 import argparse
 import hashlib
@@ -12,6 +12,9 @@ import monitor
 CLASSES = ("cve", "exploited", "malware")
 CASES = Path(__file__).parent / "evaluation" / "cases.jsonl"
 HOLDOUT = CASES.with_name("holdout.jsonl")
+MULTISOURCE = CASES.with_name("multisource.jsonl")
+DEVELOPMENT = CASES.with_name("development.jsonl")
+PUBLISHERS = {"th": "The Hacker News", "sa": "Security Affairs", "cs": "Cyber Security News"}
 
 
 def read_rows(path):
@@ -42,12 +45,21 @@ def input_hash(title, body):
     return hashlib.sha256((title + "\0" + body).encode("utf-8")).hexdigest()
 
 
-def archive_results(pages, manifest=HOLDOUT):
+def excerpt(body):
+    """Keep the first 500 clean characters without cutting a CVE in half."""
+    text = monitor.strip_html(body)
+    for match in monitor.CVE_PATTERN.finditer(text[:520]):
+        if match.start() < 500 < match.end():
+            return text[:match.end()]
+    return text[:500]
+
+
+def archive_results(pages, manifest=HOLDOUT, *, excerpts=False):
     """Replay all labeled report/CVE pairs. Reject incomplete or edited input."""
     articles = {}
     for page in pages:
         for title, link, body in monitor.parse_feed(page.read_bytes()):
-            articles[link] = (title, body)
+            articles[link] = (title, excerpt(body) if excerpts else body)
     results = []
     for key, row in read_rows(manifest).items():
         article = articles.get(row["link"])
@@ -111,11 +123,26 @@ def metrics(results):
     return matrix, scores, correct
 
 
-def report(results, total=None, *, archive=False):
+def report(results, total=None, *, archive=False, publishers=None):
     matrix, scores, correct = metrics(results)
     n = len(results)
     macro = sum(row[3] for row in scores.values()) / len(CLASSES)
-    if archive:
+    if publishers is not None:
+        lines = ["# Three-publisher holdout", "", "Each case is a distinct article and CVE pair. "
+                 "See [sampling and limitations](MULTISOURCE.md).", "",
+                 "| Publisher | Pairs | Exploited found | Recall | Precision | False positives |",
+                 "|---|---:|---:|---:|---:|---:|"]
+        for code, name in [*PUBLISHERS.items(), (None, "All")]:
+            subset = [r for r in results if code is None or publishers[r[0]] == code]
+            if not subset:
+                continue
+            counts, rates, _ = metrics(subset)
+            support, precision, recall, _ = rates["exploited"]
+            tp = counts["exploited", "exploited"]
+            fp = sum(counts[c, "exploited"] for c in CLASSES if c != "exploited")
+            lines.append(f"| {name} | {len(subset)} | {tp}/{support} | {recall:.1%} | "
+                         f"{precision:.1%} | {fp} |")
+    elif archive:
         lines = ["# Historical report replay", "",
                  "The Hacker News · June–September 2024 · headline and Atom excerpt only.",
                  "The labels describe what the text reports about the specified CVE."]
@@ -150,12 +177,24 @@ def main():
     mode.add_argument("--cases", type=Path, help="Alternative JSONL case set")
     mode.add_argument("--snapshot", type=Path, help="Saved dashboard feed.json")
     mode.add_argument("--archive", type=Path, nargs="+", help="Local Atom XML pages for the historical replay")
+    mode.add_argument("--multisource", type=Path, metavar="DIR",
+                      help="Replay the final three-publisher sample from local XML files")
+    mode.add_argument("--saved", action="store_true",
+                      help="Recompute holdout metrics from saved predictions without running the classifier")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--export", type=Path, help="Create a new blind review JSONL")
     action.add_argument("--labels", type=Path, help="Score a fully reviewed JSONL")
     args = parser.parse_args()
     if bool(args.snapshot) != bool(args.export or args.labels):
         parser.error("Use --snapshot with either --export or --labels")
+    if args.multisource or args.saved:
+        rows = read_rows(MULTISOURCE)
+        if args.saved:
+            results = [(key, row["expected"], row["prediction"]) for key, row in rows.items()]
+        else:
+            results = archive_results(sorted(args.multisource.glob("*.xml")), MULTISOURCE, excerpts=True)
+        print(report(results, publishers={k: r["source"] for k, r in rows.items()}), end="")
+        return
     if args.archive:
         print(report(archive_results(args.archive), archive=True), end="")
         return

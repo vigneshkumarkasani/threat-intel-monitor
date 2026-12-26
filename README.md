@@ -2,7 +2,7 @@
 
 [![Monitor workflow](https://github.com/vigneshkumarkasani/threat-intel-monitor/actions/workflows/monitor.yml/badge.svg)](https://github.com/vigneshkumarkasani/threat-intel-monitor/actions/workflows/monitor.yml)
 
-[Seven-day feed (JSON)](https://raw.githubusercontent.com/vigneshkumarkasani/threat-intel-monitor/dashboard-data/feed.json) · [Confidence scoring](#confidence-scoring) · [Validation report](evaluation/VALIDATION.md) · [Local preview](#local-preview) · [Deployment](#deployment)
+[Seven-day feed (JSON)](https://raw.githubusercontent.com/vigneshkumarkasani/threat-intel-monitor/dashboard-data/feed.json) · [Confidence scoring](#confidence-scoring) · [Validation report](evaluation/MULTISOURCE.md) · [Local preview](#local-preview) · [Deployment](#deployment)
 
 A Python monitor for tracking how the evidence around a CVE changes. It reads public advisories and threat reports, flags possible malware links and exploitation reports, and sends Telegram alerts with links back to the source.
 
@@ -85,9 +85,11 @@ The digest keeps the highest score for each claim per CVE. Repeated stories do n
 
 ## Classification accuracy
 
-On a [held-out historical sample](evaluation/VALIDATION.md) of 72 news reports, the classifier correctly labeled **73 of 76 report–CVE pairs (96.1%)**, up from 70 of 76 (92.1%). Macro F1 was **96.2%**. It detected 17 of 20 exploitation reports. The three misses matter for triage. These results apply to a single publisher’s headlines and excerpts, with labels assigned by an AI reviewer.
+The monitor identified **105 of 106 reported exploitation cases (99.1% recall)** in a [held-out sample from three publishers](evaluation/MULTISOURCE.md). It flagged 115 cases, including 10 false positives, for **91.3% precision**. Across all three labels it classified 237 of 255 article–CVE pairs correctly (92.9%). The sample covers 189 headlines and feed excerpts labeled by an AI reviewer.
 
-The [synthetic benchmark](evaluation/RESULTS.md) includes accuracy, per-class precision, recall and F1, macro F1, a confusion matrix and every missed case. Run `python -X utf8 evaluate.py` to reproduce it. The [classification checks](.github/workflows/evaluation.yml) publish synthetic results and check both saved reports for consistency. Replaying the historical sample requires the [original Atom inputs](evaluation/VALIDATION.md#replay-the-historical-sample).
+The previous version scored the same on this holdout. The changes recovered 19 additional exploitation cases on the three development sets and all three misses from the [earlier single-publisher benchmark](evaluation/VALIDATION.md). Shared claims, qualified reports and references across paragraphs now have broader coverage. A claim inferred from context receives no same-sentence confidence bonus.
+
+Run `python -X utf8 evaluate.py --saved` to recalculate the [holdout metrics](evaluation/HOLDOUT.md) from saved predictions. [Replay instructions](evaluation/MULTISOURCE.md#replay) explain how to run the classifier against archived inputs. Run `python -X utf8 evaluate.py` for the [synthetic benchmark](evaluation/RESULTS.md). [Classification checks](.github/workflows/evaluation.yml) verify the saved results and run the regression tests.
 
 The [36 synthetic cases](evaluation/cases.jsonl) target three labels and include negations, multi-CVE reports and ambiguous headlines. They test classification behavior. They cannot establish accuracy on production traffic, overall feed coverage or the calibration of the confidence weights.
 

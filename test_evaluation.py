@@ -16,6 +16,9 @@ class EvidenceTests(unittest.TestCase):
             ("CVE-2099-1001 was fixed. Active exploitation was observed.", 40),
             ("CVE-2099-1001 and CVE-2099-1002 are actively exploited.", 40),
             ("CVE-2099-1001 may have been exploited.", 40),
+            ("CVE-2099-1001 may have come under active exploitation.", 40),
+            ("CVE-2099-1001 may be under limited, targeted exploitation.", 40),
+            ("Fresh exploitation probes target CVE-2099-1001.", 40),
         ]:
             with self.subTest(body=body):
                 state = {"findings": []}
@@ -29,11 +32,59 @@ class EvidenceTests(unittest.TestCase):
                      "CVE-2099-1001 could be actively exploited.",
                      "A public exploit for CVE-2099-1001 exists in the wild.",
                      "CVE-2099-1001 might allow the deployment of LockBit.",
+                     "Patch now before attackers exploit CVE-2099-1001.",
+                     "We did not observe exploitation of CVE-2099-1001.",
+                     "CVE-2099-1001 affects a malware scanner.",
+                     "CVE-2099-1001 affects the dynamic loader.",
+                     "CVE-2099-1001 lets hackers use a local application.",
+                     "Systems are vulnerable to attacks exploiting CVE-2099-1001.",
                      "No in-the-wild exploitation of CVE-2099-1001 is known."]:
             with self.subTest(text=text):
                 result = m.analyse_article("", text)["CVE-2099-1001"]
                 self.assertEqual(m.classify(result), "cve")
                 self.assertFalse(result["direct"])
+
+    def test_activity_before_identification(self):
+        for claim in ("Hackers took advantage of a flaw.",
+                      "Threat actors are likely using the flaw.",
+                      "The issue was exploited hours after disclosure.",
+                      "An attacker tried to exploit a flaw."):
+            with self.subTest(claim=claim):
+                result = m.analyse_article("", claim + "\n\nTracked as CVE-2099-1001, it was patched.")
+                item = result["CVE-2099-1001"]
+                self.assertEqual(m.classify(item), "exploited")
+                self.assertFalse(item["direct"])
+
+    def test_collective_claim_and_scope(self):
+        ids = "Both CVE-2099-1001 and CVE-2099-1002 were fixed."
+        for lead, expected in [
+            ("Two bypasses are under active exploitation.", "exploited"),
+            ("Attackers are scanning and exploiting two flaws.", "exploited"),
+            ("One of two flaws is being exploited.", "cve"),
+            ("An unrelated issue was exploited.", "cve"),
+        ]:
+            with self.subTest(lead=lead):
+                result = m.analyse_article("Devices vulnerable to malware attacks", lead + "\n\n" + ids)
+                self.assertEqual(len(result), 2)
+                for item in result.values():
+                    self.assertEqual(m.classify(item), expected)
+                    self.assertFalse(item["direct"])
+
+    def test_list_and_timeline(self):
+        for body in [
+            ("Attackers tried to exploit two flaws.\n\nThe activity began yesterday. "
+             "The flaws are CVE-2099-1001 and CVE-2099-1002."),
+            ("Two flaws were exploited. The vulnerabilities are listed below.\n\n"
+             "CVE-2099-1001 was patched.\n\nCVE-2099-1002 was patched."),
+        ]:
+            result = m.analyse_article("", body)
+            self.assertEqual([m.classify(v) for v in result.values()], ["exploited"] * 2)
+
+    def test_malware_precedence_and_comparison(self):
+        body = "Attackers exploited CVE-2099-1001 to deploy crypto miners."
+        self.assertEqual(m.classify(m.analyse_article("", body)["CVE-2099-1001"]), "malware")
+        body = "A similar flaw was exploited.\n\nThe new flaw is tracked as CVE-2099-1001."
+        self.assertEqual(m.classify(m.analyse_article("", body)["CVE-2099-1001"]), "cve")
 
     def test_comparisons_and_boundaries(self):
         for text in ["CVE-2099-1001 is actively exploited, while CVE-2099-1002 is under review.",
@@ -123,6 +174,33 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(sum(x["expected"] == x["baseline"] for x in rows.values()), 70)
         expected = ev.HOLDOUT.with_name("REPLAY.md").read_text(encoding="utf-8")
         self.assertEqual(ev.report(results, archive=True), expected)
+
+    def test_multisource_manifests_and_report(self):
+        dev = ev.read_rows(ev.DEVELOPMENT)
+        test = ev.read_rows(ev.MULTISOURCE)
+        seen = {r["link"] for r in ev.read_rows(ev.HOLDOUT).values()}
+        for batch, support, counts in [("A", 62, (58, 58, 62)), ("B", 79, (74, 75, 78)),
+                                       ("C", 115, (104, 106, 115)), ("D", 106, (105, 105, 105))]:
+            rows = {k: v for k, v in (test if batch == "D" else dev).items() if v["batch"] == batch}
+            self.assertEqual({v["source"] for v in rows.values()}, set(ev.PUBLISHERS))
+            self.assertEqual(len({(v["link"], v["cve"]) for v in rows.values()}), len(rows))
+            links = {v["link"] for v in rows.values()}
+            self.assertTrue(seen.isdisjoint(links))
+            seen.update(links)
+            for field, hits in zip(("baseline", "first_pass", "prediction"), counts):
+                results = [(k, v["expected"], v[field]) for k, v in rows.items()]
+                matrix, scores, _ = ev.metrics(results)
+                self.assertEqual(scores["exploited"][0], support)
+                self.assertEqual(matrix["exploited", "exploited"], hits)
+        saved = [(k, r["expected"], r["prediction"]) for k, r in test.items()]
+        report = ev.report(saved, publishers={k: r["source"] for k, r in test.items()})
+        self.assertEqual(report, ev.MULTISOURCE.with_name("HOLDOUT.md").read_text(encoding="utf-8"))
+
+    def test_excerpt_preserves_complete_id(self):
+        prefix = "x" * 486 + " "
+        self.assertEqual(ev.excerpt("<p>" + prefix + "CVE-2099-1234567 trailing</p>"),
+                         prefix + "CVE-2099-1234567")
+        self.assertEqual(len(ev.excerpt("x" * 550)), 500)
 
     def test_replay_scores_the_text_and_rejects_drift(self):
         with TemporaryDirectory() as d:
