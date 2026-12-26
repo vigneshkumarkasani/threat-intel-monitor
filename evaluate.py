@@ -1,0 +1,143 @@
+"""Offline evaluation of synthetic examples or independently labeled feed snapshots."""
+
+import argparse
+import hashlib
+import json
+from collections import Counter
+from pathlib import Path
+
+import monitor
+
+
+CLASSES = ("cve", "exploited", "malware")
+CASES = Path(__file__).parent / "evaluation" / "cases.jsonl"
+
+
+def read_rows(path):
+    rows = {}
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        key = row["id"]
+        if not key or key in rows:
+            raise ValueError(f"Empty or duplicate ID: {key}")
+        rows[key] = row
+    return rows
+
+
+def benchmark(path):
+    results = []
+    for key, row in read_rows(path).items():
+        cve = row.get("cve", "CVE-2099-1001").upper()
+        cues = monitor.analyse_article(row.get("title", ""), row.get("body", "")).get(cve)
+        predicted = "missed" if cues is None else monitor.classify(cues)
+        results.append((key, row["expected"], predicted))
+    return results
+
+
+def snapshot(path):
+    """Bind reviews to one frozen dashboard export, even if live records change."""
+    raw = path.read_bytes()
+    prefix = hashlib.sha256(raw).hexdigest()[:16]
+    feed = json.loads(raw.decode("utf-8-sig"))
+    return {f"{prefix}-{i}": item for i, item in enumerate(feed["items"], 1)
+            if item.get("kind") in CLASSES and item.get("cve")}
+
+
+def export_review(items, path):
+    if not items:
+        raise ValueError("No eligible feed items")
+    with path.open("x", encoding="utf-8") as out:
+        for key, item in items.items():
+            row = {field: item.get(field) for field in ("cve", "title", "link", "source")}
+            out.write(json.dumps(dict(id=key, **row, expected=""), ensure_ascii=False) + "\n")
+
+
+def reviewed(items, path):
+    labels = read_rows(path)
+    if not items or labels.keys() != items.keys():
+        raise ValueError("Keep every review row and use the original unmodified snapshot")
+    results = []
+    for key, row in labels.items():
+        item = items[key]
+        if (row["cve"], row["link"]) != (item["cve"], item.get("link")):
+            raise ValueError(f"Review and source differ for {key}")
+        if row["expected"] != "skip":
+            results.append((key, row["expected"], item["kind"]))
+    return results
+
+
+def metrics(results):
+    if not results:
+        raise ValueError("At least one labeled case is required")
+    matrix = Counter()
+    for key, truth, guess in results:
+        if truth not in CLASSES or guess not in (*CLASSES, "missed"):
+            raise ValueError(f"Invalid or unfinished label for {key}")
+        matrix[truth, guess] += 1
+    scores = {}
+    for label in CLASSES:
+        tp = matrix[label, label]
+        support = sum(matrix[label, g] for g in (*CLASSES, "missed"))
+        predicted = sum(matrix[t, label] for t in CLASSES)
+        scores[label] = (support, tp / predicted if predicted else 0,
+                         tp / support if support else 0,
+                         2 * tp / (support + predicted) if support + predicted else 0)
+    correct = sum(matrix[c, c] for c in CLASSES)
+    return matrix, scores, correct
+
+
+def report(results, total=None):
+    matrix, scores, correct = metrics(results)
+    n = len(results)
+    macro = sum(row[3] for row in scores.values()) / len(CLASSES)
+    if total is None:
+        lines = ["# Synthetic classification benchmark", "",
+                 "These hand-written examples test the classifier on a target CVE in each text. "
+                 "They do not estimate live accuracy or calibrate confidence scores."]
+    else:
+        lines = ["# Reviewed feed classifications", "",
+                 f"Scored {n} of {total} eligible items. Skipped {total - n}. "
+                 "This sample excludes articles the monitor never emitted."]
+    lines += ["", f"**Accuracy** {correct}/{n} ({correct/n:.1%}) · **Macro F1** {macro:.1%}", "",
+              "| Actual label | Cases | Precision | Recall | F1 |", "|---|---:|---:|---:|---:|"]
+    for label, (count, p, r, f1) in scores.items():
+        lines.append(f"| {label} | {count} | {p:.1%} | {r:.1%} | {f1:.1%} |")
+    lines += ["", "Macro F1 averages all three classes equally. Undefined ratios count as zero.",
+              "", "## Confusion matrix", "", "Rows are actual labels. Columns are predictions. "
+              "A missed target CVE counts as an error.", "",
+              "| Actual | cve | exploited | malware | missed |", "|---|---:|---:|---:|---:|"]
+    for label in CLASSES:
+        counts = " | ".join(str(matrix[label, g]) for g in (*CLASSES, "missed"))
+        lines.append(f"| {label} | {counts} |")
+    errors = [f"- `{key}` — expected {truth}, predicted {guess}"
+              for key, truth, guess in results if truth != guess]
+    lines += ["", "## Misclassifications", "", *(errors or ["None."])]
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--cases", type=Path, help="Alternative JSONL case set")
+    mode.add_argument("--snapshot", type=Path, help="Saved dashboard feed.json")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--export", type=Path, help="Create a new blind review JSONL")
+    action.add_argument("--labels", type=Path, help="Score a fully reviewed JSONL")
+    args = parser.parse_args()
+    if bool(args.snapshot) != bool(args.export or args.labels):
+        parser.error("Use --snapshot with either --export or --labels")
+    if not args.snapshot:
+        print(report(benchmark(args.cases or CASES)), end="")
+        return
+    items = snapshot(args.snapshot)
+    if args.export:
+        export_review(items, args.export)
+        print(f"Exported {len(items)} rows for review.")
+    else:
+        print(report(reviewed(items, args.labels), len(items)), end="")
+
+
+if __name__ == "__main__":
+    main()

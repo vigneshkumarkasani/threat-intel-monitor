@@ -1,0 +1,28 @@
+name: Classification checks
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '*.py'
+      - 'malware_names.txt'
+      - 'sources.json'
+      - 'evaluation/**'
+      - '.github/workflows/evaluation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Publish synthetic benchmark in the run summary
+        run: python3 -B -X utf8 evaluate.py >> "$GITHUB_STEP_SUMMARY"
+      - name: Check offline behavior and published metrics
+        run: python3 -B -X utf8 -m unittest -b -v

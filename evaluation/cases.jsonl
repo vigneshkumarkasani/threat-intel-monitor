@@ -1,0 +1,36 @@
+{"id":"patch","expected":"cve","title":"Update available for CVE-2099-1001"}
+{"id":"negated","expected":"cve","body":"There is no evidence CVE-2099-1001 has been exploited."}
+{"id":"impact","expected":"cve","body":"CVE-2099-1001 could allow an attacker to install malware."}
+{"id":"paragraph","expected":"cve","body":"A patch fixes CVE-2099-1001.\n\nRelated article about ransomware."}
+{"id":"title-only","expected":"cve","title":"CVE-2099-1001 fixed","body":"Unrelated malware roundup."}
+{"id":"not-listed","expected":"cve","body":"CVE-2099-1001 is not in the KEV catalog."}
+{"id":"cross-cve","expected":"cve","body":"CVE-2099-1002 is actively exploited. Separately, CVE-2099-1001 has a patch."}
+{"id":"hypothetical-name","expected":"cve","body":"CVE-2099-1001 could be used to deliver XMRig."}
+{"id":"no-activity","expected":"cve","body":"No in-the-wild exploitation is confirmed for CVE-2099-1001."}
+{"id":"unrelated-headline","expected":"cve","title":"Ransomware roundup","body":"A separate product update resolves CVE-2099-1001."}
+{"id":"severity-only","expected":"cve","body":"The CVSS score for cve-2099-1001 was revised to 9.8."}
+{"id":"beyond-window","expected":"cve","body":"CVE-2099-1001 was patched. Check the notes. Restart if necessary. Another report discusses spyware."}
+{"id":"active","expected":"exploited","body":"CVE-2099-1001 is actively exploited."}
+{"id":"wild","expected":"exploited","title":"CVE-2099-1001 exploited in the wild"}
+{"id":"attempts","expected":"exploited","body":"Defenders observed exploitation attempts targeting CVE-2099-1001."}
+{"id":"vendor","expected":"exploited","body":"We are aware of limited exploitation of CVE-2099-1001."}
+{"id":"past","expected":"exploited","body":"CVE-2099-1001 has been exploited in several incidents."}
+{"id":"nearby","expected":"exploited","body":"The update fixes CVE-2099-1001. Active exploitation was observed yesterday."}
+{"id":"html","expected":"exploited","body":"<p>Investigators observed exploitation of <b>CVE-2099-1001</b>.</p>"}
+{"id":"headline","expected":"exploited","title":"Mass exploitation reported","body":"The campaign targets CVE-2099-1001."}
+{"id":"paraphrase","expected":"exploited","body":"Responders saw intruders use CVE-2099-1001 during a breach."}
+{"id":"two-cves","expected":"exploited","body":"Both CVE-2099-1001 and CVE-2099-1002 are being exploited."}
+{"id":"attack","expected":"exploited","body":"The affected service is under active attack via CVE-2099-1001."}
+{"id":"observed-use","expected":"exploited","body":"Investigators confirmed that attackers used CVE-2099-1001 last week."}
+{"id":"ransomware","expected":"malware","title":"Ransomware campaign uses CVE-2099-1001"}
+{"id":"web-shell","expected":"malware","body":"Attackers installed a web shell after using CVE-2099-1001."}
+{"id":"both","expected":"malware","body":"CVE-2099-1001 is actively exploited to distribute spyware."}
+{"id":"botnet","expected":"malware","body":"The botnet spread through CVE-2099-1001."}
+{"id":"delivery","expected":"malware","body":"Investigators traced the intrusion to CVE-2099-1001. The attackers deployed malware."}
+{"id":"named-family","expected":"malware","body":"XMRig was delivered through CVE-2099-1001."}
+{"id":"case","expected":"malware","body":"A TROJAN was delivered via cve-2099-1001."}
+{"id":"paragraph-tag","expected":"malware","body":"<p>CVE-2099-1001 was used to deliver a backdoor.</p>"}
+{"id":"headline-link","expected":"malware","title":"Infostealer campaign","body":"The campaign relied on CVE-2099-1001."}
+{"id":"implant","expected":"malware","body":"Researchers found an implant delivered through CVE-2099-1001."}
+{"id":"malicious-software","expected":"malware","body":"Intruders used CVE-2099-1001 to distribute malicious software."}
+{"id":"multi-paragraph","expected":"malware","body":"The incident involved CVE-2099-1001.\n\nThe attackers exploited that same flaw to deliver ransomware."}

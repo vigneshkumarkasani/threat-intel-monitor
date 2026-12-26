@@ -116,6 +116,26 @@ class AlertTests(unittest.TestCase):
         self.assertIn(item["title"], self.plan(item)[0]["text"])
         self.assertIn(item["title"], self.digest())
 
+    def test_confidence_matches_reported_claim(self):
+        item = finding(kind="malware", direct=True)
+        self.kev[item["cve"]] = {"vendorProject": "Example"}
+        msg, = self.plan(item)
+        self.assertIn("Malware association · Moderate 60/100", msg["text"])
+        self.assertNotIn("Confirmed", msg["text"])
+        self.state["findings"].append(finding(kind="exploited"))
+        digest = self.digest()
+        self.assertIn("Exploitation · Confirmed 100/100", digest)
+        self.assertIn("Malware association · Moderate 60/100", digest)
+        self.assertNotIn("officially confirmed", digest)
+
+    def test_strongest_source_for_same_claim(self):
+        article = finding(kind="exploited", direct=True)
+        advisory = dict(article, source="Vendor", source_type="vendor")
+        msg, = self.plan(article, advisory, article)
+        self.assertIn("High 80/100", msg["text"])
+        self.assertNotIn("CONFIRMS", msg["text"])
+        self.assertEqual(self.digest().count("High 80/100"), 1)
+
     def test_large_batch_keeps_all_keys_and_splits_cards(self):
         self.config["alerts"]["new_cve_instant"] = "all"
         items = [finding(i, title="Windows update") for i in range(33)]

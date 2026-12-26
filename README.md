@@ -2,7 +2,7 @@
 
 [![Monitor workflow](https://github.com/vigneshkumarkasani/threat-intel-monitor/actions/workflows/monitor.yml/badge.svg)](https://github.com/vigneshkumarkasani/threat-intel-monitor/actions/workflows/monitor.yml)
 
-[Seven-day feed (JSON)](https://raw.githubusercontent.com/vigneshkumarkasani/threat-intel-monitor/dashboard-data/feed.json) · [Source configuration](sources.json) · [Local preview](#local-preview) · [Deployment](#deployment)
+[Seven-day feed (JSON)](https://raw.githubusercontent.com/vigneshkumarkasani/threat-intel-monitor/dashboard-data/feed.json) · [Confidence scoring](#confidence-scoring) · [Benchmark results](evaluation/RESULTS.md) · [Local preview](#local-preview) · [Deployment](#deployment)
 
 A Python monitor for tracking how the evidence around a CVE changes. It reads public advisories and threat reports, flags possible malware links and exploitation reports, and sends Telegram alerts with links back to the source.
 
@@ -63,8 +63,40 @@ Standalone malware stories remain available to the dashboard. Telegram delivery 
 
 **Enrichment.** NVD supplies vulnerability descriptions and CVSS severity. FIRST EPSS provides an exploitation probability estimate. Neither score establishes that exploitation has occurred.
 
+## Confidence scoring
+
+Each exploitation report and possible malware association carries an evidence score, a level and a short reason in Telegram, the digest and the dashboard JSON. For example, a research article mentioning one CVE and an explicit exploitation cue in the same sentence gets **High · 70/100**. Those are evidence points. They do not imply a 70% chance that the claim is true.
+
+| Evidence | Points |
+| --- | ---: |
+| Government or vendor source | 50 |
+| Research source | 40 |
+| News source | 30 |
+| Social or unknown source | 10 |
+| Claim-specific cue in a sentence with just one distinct CVE | +30 |
+| CISA KEV evidence for exploitation | 100 total |
+
+The monitor uses one source category per finding. Denials, hypothetical language and weak cues such as “zero-day” alone receive no sentence bonus. Older findings without sentence evidence get base points only. **Low** is below 50, **Moderate** is 50–69 and **High** starts at 70. **Confirmed** is reserved for KEV evidence of exploitation. KEV membership cannot verify a malware association.
+
+The digest keeps the highest score for each claim per CVE. Repeated stories do not add points. Scores can break ties within an alert category. They do not change the alert threshold or independently trigger another Telegram notification. CVSS and EPSS are separate. In [feed.json](https://raw.githubusercontent.com/vigneshkumarkasani/threat-intel-monitor/dashboard-data/feed.json), each item's `confidence` contains `claim`, `level`, `score` and `reason`, or is `null` when no supported claim is present.
+
 > [!IMPORTANT]
-> Review the linked source before attributing activity to a malware family or reporting confirmed exploitation. Headline matches apply to every CVE in an article, so a report covering several vulnerabilities can produce a false association. The digest also uses source type as a shortcut for confirmation. A missing score or failed KEV lookup can leave a card incomplete.
+> Check the source before attributing activity. A shared headline or nearby sentence can associate the wrong CVE with a claim. A failed KEV lookup can leave a card incomplete.
+
+## Classification accuracy
+
+The [benchmark report](evaluation/RESULTS.md) includes accuracy, per-class precision, recall and F1, macro F1, a confusion matrix and every missed case. Run `python -X utf8 evaluate.py` to reproduce it. The [classification checks](.github/workflows/evaluation.yml) publish results in the GitHub Actions summary and check the report against the current classifier.
+
+The [36 synthetic cases](evaluation/cases.jsonl) target three labels and include negations, multi-CVE reports and ambiguous headlines. They test classification behavior. They cannot establish accuracy on production traffic, overall feed coverage or the calibration of the confidence weights.
+
+### Measure a reviewed feed sample
+
+1. Save a fixed copy of the [dashboard JSON](https://raw.githubusercontent.com/vigneshkumarkasani/threat-intel-monitor/dashboard-data/feed.json) as `sample.json` outside the repository. Keep the file unchanged.
+2. Run `python -X utf8 evaluate.py --snapshot ../sample.json --export ../review.jsonl` from the repository root. The review file omits predicted labels and confidence values.
+3. Read the source linked in each row. Fill in `expected` for the specified CVE only. Use `malware` for an explicit malware link, otherwise `exploited` for reported real-world exploitation or attempts, otherwise `cve` for a plain mention. Use `skip` for insufficient evidence or inaccessible sources. Keep every row, including skipped rows.
+4. Run `python -X utf8 evaluate.py --snapshot ../sample.json --labels ../review.jsonl`. The report compares your labels with the original stored predictions and counts exclusions. A mismatched snapshot, duplicate ID or blank label fails validation.
+
+The dashboard caps the sample at 150 recent entries and deduplicates by CVE and category. Only the three text labels are eligible. A dashboard review cannot measure articles the monitor never collected or CVEs it missed entirely. To test missed CVE mentions, use `--cases` with independently labeled article text in the benchmark format. Set `cve` explicitly for each real target. Synthetic rows default to `CVE-2099-1001`.
 
 ## Local preview
 
@@ -144,4 +176,4 @@ With the default filter, non-watchlist plain CVEs appear in the digest, where ve
 
 ## Offline tests
 
-Run `python -B -X utf8 -m unittest -v` from the repository root. The [tests](test_monitor.py) use simulated findings and Telegram responses, including delivery retries across runs. They do not send alerts or change the live state.
+Run `python -B -X utf8 -m unittest -b -v` from the repository root. The [monitor tests](test_monitor.py) and [evaluation tests](test_evaluation.py) use simulated findings and Telegram responses. They do not send alerts or change live state.

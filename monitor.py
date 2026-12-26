@@ -101,7 +101,6 @@ MALWARE_FILE = HERE / "malware_names.txt"
 IST = timezone(timedelta(hours=5, minutes=30))
 CVE_PATTERN = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.IGNORECASE)
 USER_AGENT = "Mozilla/5.0 (compatible; ThreatIntelMonitor/2.0; +https://github.com)"
-CONFIRMED_TYPES = {"vendor", "government"}  # an exploitation claim from these counts as confirmed
 KIND_RANK = {"cve": 0, "exploited": 1, "malware": 2, "kev": 3}
 
 
@@ -370,21 +369,37 @@ def analyse_article(title, body):
     only count if they're within NEARBY_SENTENCES of where the CVE is
     mentioned, so a "related story" about ransomware at the bottom of a page
     doesn't get pinned to an unrelated CVE.
-    Returns {cve: {"malware": set, "terms": set, "names": set}}.
+    Keep separate evidence for a cue in the same sentence as a single CVE.
     """
     # (paragraph number, sentence) pairs; nearby words never cross a paragraph break
     parts = [(n, s) for n, para in enumerate(strip_html(body).split("\n\n")) for s in sentences(para)]
     t_malware, t_exploit, t_names = sentence_signals(title)
 
     results = {}
-    for cve in {c.upper() for c in CVE_PATTERN.findall(title)}:
+    signals = [sentence_signals(s) for _, s in parts]
+    direct = defaultdict(set)
+    title_cves = {c.upper() for c in CVE_PATTERN.findall(title)}
+    for cve in title_cves:
         results[cve] = {"malware": set(t_malware), "terms": set(t_exploit), "names": set(t_names)}
 
-    signals = [sentence_signals(s) for _, s in parts]
+    def note_direct(sentence, cues):
+        ids = {c.upper() for c in CVE_PATTERN.findall(sentence)}
+        if len(ids) != 1 or NEGATION_RE.search(sentence) or HYPOTHETICAL_RE.search(sentence):
+            return
+        generic, claims, names = cues
+        key = next(iter(ids))
+        if generic or names:
+            direct[key].add("malware")
+        if claims - WEAK_EXPLOIT_CUES:
+            direct[key].add("exploited")
+
+    for sentence in sentences(title):
+        note_direct(sentence, sentence_signals(sentence))
     for i, (para, sentence) in enumerate(parts):
         found = {c.upper() for c in CVE_PATTERN.findall(sentence)}
         if not found:
             continue
+        note_direct(sentence, signals[i])
         window = [signals[j] for j in range(max(0, i - NEARBY_SENTENCES),
                                             min(len(parts), i + NEARBY_SENTENCES + 1))
                   if parts[j][0] == para]
@@ -397,6 +412,8 @@ def analyse_article(title, body):
             r["terms"] |= exploit
             r["names"] |= names
 
+    for cve, result in results.items():
+        result["direct"] = direct[cve]
     return results
 
 
@@ -407,6 +424,38 @@ def classify(r):
     if r["terms"]:
         return "exploited"
     return "cve"
+
+
+# Evidence points describe support for a claim, not a calibrated probability.
+WEAK_EXPLOIT_CUES = {"zero-day", "0-day", "zero day", "in the wild", "in-the-wild",
+                     "known exploited", "kev catalog", "added to kev"}
+SOURCE_POINTS = {"government": 50, "vendor": 50, "research": 40, "news": 30, "social": 10}
+
+
+def confidence(finding, kev):
+    """Score one claim. Catalog membership cannot verify a malware association."""
+    kind = finding["kind"]
+    if kind == "kev" or (kind == "exploited" and finding.get("cve") in kev):
+        return {"claim": "exploited", "score": 100, "level": "Confirmed",
+                "reason": "CISA KEV lists this CVE"}
+    if kind not in {"malware", "exploited"}:
+        return None
+    source = finding.get("source_type", "unknown")
+    points = SOURCE_POINTS.get(source, 10)
+    if finding.get("direct"):
+        points += 30
+        cue = "same-sentence cue"
+    elif "direct" in finding:
+        cue = "indirect or ambiguous cue"
+    else:
+        cue = "older record without sentence evidence"
+    level = "High" if points >= 70 else "Moderate" if points >= 50 else "Low"
+    return {"claim": kind, "score": points, "level": level, "reason": f"{source}, {cue}"}
+
+
+def confidence_text(rating):
+    claim = "Malware association" if rating["claim"] == "malware" else "Exploitation"
+    return f"{claim} · {rating['level']} {rating['score']}/100 · {rating['reason']}"
 
 
 # Words in an article -> the malware type shown on the threat profile card
@@ -491,6 +540,7 @@ def record_item(state, source, source_type, title, link, body, run_id):
             continue  # social: only exploitation/malware posts (bots announce every CVE)
         state["findings"].append({
             "cve": cve, "kind": kind, "source": source, "source_type": source_type,
+            "direct": kind in r["direct"],
             "title": title, "link": link,
             "malware": sorted(r["names"]), "terms": sorted(r["malware"] | r["terms"]),
             "summary": summary,
@@ -761,6 +811,7 @@ def write_dashboard(state, kev, sources_watched):
             "source_type": f.get("source_type"), "malware": f.get("malware", [])[:5],
             "cvss": f.get("cvss"), "epss": f.get("epss"),
             "in_kev": bool(f.get("cve") and f["cve"] in kev),
+            "confidence": confidence(f, kev),
             "mtypes": f.get("mtypes", []),
         })
 
@@ -995,7 +1046,8 @@ def instant_alerts(state, kev, run_id, api_key="", *, policy):
             candidates[f["cve"]].append(f)
 
     def priority(f):
-        return KIND_RANK[f["kind"]], f["source_type"] in CONFIRMED_TYPES
+        rating = confidence(f, kev)
+        return KIND_RANK[f["kind"]], rating["score"] if rating else 0
 
     chosen = {c: max(items, key=priority) for c, items in candidates.items()}
     selected = [c for c, f in chosen.items() if KIND_RANK[f["kind"]] > best.get(c, -1)]
@@ -1031,6 +1083,7 @@ def instant_alerts(state, kev, run_id, api_key="", *, policy):
             msg = render_kev(f, kev, info, epss)
         else:
             msg = render_detailed([f], KIND_RANK[f["kind"]], kev, info, epss)
+        msg["text"] += "\n\n<b>Confidence</b> · " + esc(confidence_text(confidence(f, kev)))
         messages.append(single_card(msg, f, watch))
 
     for group in poc_by_link.values():
@@ -1105,12 +1158,8 @@ def render_detailed(group, top, kev, info, epss):
     """Full report for a CVE that is exploited or linked to malware."""
     first = group[0]
     cves = sorted({f["cve"] for f in group})
-    confirmed = first["source_type"] in CONFIRMED_TYPES
     if top == KIND_RANK["malware"]:
-        label = "🦠 <b>MALWARE LINKED TO CVE</b>"
-    elif confirmed:
-        label = ("🛑 <b>GOVERNMENT ADVISORY: EXPLOITED</b>" if first["source_type"] == "government"
-                 else "🛑 <b>VENDOR CONFIRMS EXPLOITATION</b>")
+        label = "🦠 <b>POSSIBLE MALWARE LINK</b>"
     else:
         label = "⚠️ <b>EXPLOITATION REPORTED</b>"
     scores = [info.get(c, {}).get("cvss") for c in cves]
@@ -1228,12 +1277,15 @@ def build_digest(state, kev, since, api_key, *, policy):
     for f in recent:
         evidence[f["cve"]].append(f)
         c = by_cve.setdefault(f["cve"], {"kinds": set(), "sources": {}, "malware": set(),
-                                         "confirmed": False, "ransomware": False})
+                                         "ratings": {}, "ransomware": False})
         c["kinds"].add(f["kind"])
         c["sources"].setdefault(f["source"], f["link"])
         c["malware"] |= set(f.get("malware", []))
-        c["confirmed"] |= ((f["source_type"] in CONFIRMED_TYPES and f["kind"] in ("exploited", "malware"))
-                           or f["kind"] == "kev")
+        rating = confidence(f, kev)
+        if rating:
+            previous = c["ratings"].get(rating["claim"])
+            if not previous or previous["score"] < rating["score"]:
+                c["ratings"][rating["claim"]] = rating
         c["ransomware"] |= bool(f.get("ransomware"))
 
     for cve, c in by_cve.items():
@@ -1245,7 +1297,8 @@ def build_digest(state, kev, since, api_key, *, policy):
 
     def rank(item):
         cve, c = item
-        return (c["in_kev"], c["confirmed"], "poc" in c["kinds"], len(c["sources"]), epss.get(cve, 0))
+        strength = max((r["score"] for r in c["ratings"].values()), default=0)
+        return (c["in_kev"], strength, "poc" in c["kinds"], len(c["sources"]), epss.get(cve, 0))
 
     ordered = sorted(by_cve.items(), key=rank, reverse=True)
     vendors = {}
@@ -1263,17 +1316,11 @@ def build_digest(state, kev, since, api_key, *, policy):
         bits = []
         if c["watch"]:
             bits.append(c["watch"])
-            if "malware" in c["kinds"]:
-                bits.append("malware linked")
-            if "exploited" in c["kinds"]:
-                bits.append("exploitation reported")
         if nvd.get("cvss") is not None:
             bits.append(f"CVSS {nvd['cvss']}")
         if cve in epss:
             bits.append(f"EPSS {epss[cve] * 100:.1f}%")
         bits.append("in KEV" if c["in_kev"] else "not in KEV")
-        if c["confirmed"] and not c["in_kev"]:
-            bits.append("officially confirmed")
         if c["ransomware"]:
             bits.append("ransomware use")
         if "poc" in c["kinds"]:
@@ -1282,6 +1329,8 @@ def build_digest(state, kev, since, api_key, *, policy):
         if product:
             line += f" · {esc(product)}"
         line += f"\n   {esc(' · '.join(bits))}"
+        for rating in c["ratings"].values():
+            line += "\n   " + esc(confidence_text(rating))
         if c["malware"]:
             line += f"\n   🦠 {esc(', '.join(sorted(c['malware'])))}"
         sources = list(c["sources"].items())
@@ -1298,7 +1347,7 @@ def build_digest(state, kev, since, api_key, *, policy):
     sections = [
         ("👀 Watchlist", watched),
         ("🔴 New in CISA KEV", [x for x in ordered if "kev" in x[1]["kinds"]]),
-        ("🦠 Linked to malware", [x for x in ordered if "kev" not in x[1]["kinds"]
+        ("🦠 Possible malware links", [x for x in ordered if "kev" not in x[1]["kinds"]
                                    and ("malware" in x[1]["kinds"] or x[1]["malware"])]),
         ("⚠️ Exploitation reported", [x for x in ordered if "exploited" in x[1]["kinds"]
                                       and not (x[1]["kinds"] & {"kev", "malware"})
@@ -1432,7 +1481,7 @@ def deliver(state, msg, token, chat_id):
     text = msg["text"]
     if cve:
         labels = {"cve": "New CVE", "exploited": "Exploitation reported",
-                  "malware": "Malware linked", "kev": "Added to KEV"}
+                  "malware": "Possible malware link", "kev": "Added to KEV"}
         date = (parse_time(msg["keys"][0][1]) or now_utc()).astimezone(IST)
         history = history + [f"{date:%d %b %H:%M} · {labels[kind]}"]
         if len(history) > 1:
