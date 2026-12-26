@@ -1,5 +1,7 @@
 # How often does the monitor catch reported exploitation?
 
+This archive describes [version 260c1b9](https://github.com/vigneshkumarkasani/threat-intel-monitor/tree/260c1b9ae4ab58cf5c6c0ca51733e40f4f648b9c). The [precision and recall evaluation](PRECISION.md) covers the newer rules and fresh articles.
+
 The classifier caught **105 of 106 exploitation cases** in 189 previously unused articles from three publishers. It missed one case and flagged ten others incorrectly. That gives **99.1% recall and 91.3% precision**. The [previous classifier](https://github.com/vigneshkumarkasani/threat-intel-monitor/tree/2ec28a59615a63388db878d79e9d544c6659bd40) made the same predictions on this holdout. The improvements showed up in the earlier rounds.
 
 | Publisher | Articles | Article–CVE pairs | Exploited found | Recall | Precision |

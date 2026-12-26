@@ -78,7 +78,8 @@ MALWARE_WORDS = [
     "web-shell", "info-stealer", "ransomware gang", "botnets", "trojans",
     "cryptocurrency miner", "cryptocurrency miners", "cryptominers", "keylogger",
     "crypto miner", "crypto miners",
-    "malicious payloads", "exploit kit", "exploit kits",
+    "malicious payloads", "exploit kit", "exploit kits", "poisoned dependency",
+    "malicious extensions", "trojanized packages", "malicious game modes", "embedded malicious code",
     "remote access trojan", "remote access trojans",
 ]
 
@@ -394,7 +395,7 @@ OBSERVED_USE = re.compile(
 # A qualified observation of past or ongoing activity is different from a
 # forecast. Keep it indirect, even if the report names a CVE in this sentence.
 PAST_REPORT = re.compile(
-    r"\b(?:may|might|could) have (?:already )?(?:been (?:actively )?exploited|"
+    r"\b(?:may|might|could) have (?:already )?(?:(?:been )?(?:actively )?exploited|"
     r"come under (?:active |limited )?(?:attack|exploitation)|seen (?:active )?exploitation)\b"
     r"|\b(?:may|might) be (?:under (?:limited,? |targeted |active )*exploitation|"
     r"(?:actively )?being exploited)\b"
@@ -402,7 +403,13 @@ PAST_REPORT = re.compile(
     r"(?:likely|reportedly|apparently|believed to be) (?:already )?"
     r"(?:exploit(?:ed|ing)|us(?:ed|ing)|leverag(?:ed|ing)|abus(?:ed|ing))\b", re.I)
 INCIDENT_USE = re.compile(
-    r"\b(?:hacktivists?|actors?|attackers?|hackers?|intruders?|adversaries|criminals?|groups?)\s+"
+    r"\b(?:is|are|was|were) (?:actively |reportedly )?exploiting\b"
+    r"|\b(?:operation|campaign|intrusion) (?:abused|exploited|leveraged) (?:a |an |the |CVE-)"
+    r"|\bexploited (?:a |an |the )?(?:recent |critical |new )?[\w.-]+ "
+    r"(?:zero-day|flaw|vulnerability) (?:in|during|to|for)\b"
+    r"|\bexploited\b.{0,95}\bin (?:a |the )?(?:supply chain|targeted|recent) attack\b"
+    r"|\b(?:exploits? of|attempts? against) CVE-\d{4}-\d{4,7}\b.{0,60}\b(?:observed|detected)\b"
+    r"|\b(?:hacktivists?|actors?|attackers?|hackers?|intruders?|adversaries|criminals?|groups?)\s+"
     r"(?:(?:have|has|were|are|reportedly|actively|already|previously|now|also)\s+){0,3}"
     r"(?:took advantage of|taken advantage of|taking advantage of|weaponized|weaponizing|"
     r"capitalized on|exploits?|exploited|exploiting|abused)\b"
@@ -435,6 +442,8 @@ MALWARE_CONTEXT = re.compile(
     r"\bmalware (?:scanners?|protection|detection|removal|analysis|research|prevention|filtering)\b"
     r"|\b(?:vulnerable|susceptible|exposed) to (?:potential |possible )?(?:malware|ransomware) attacks?\b"
     r"|\b(?:dynamic|boot|system|library|class) loader\b|\banti[- ](?:malware|ransomware)\b"
+    r"|\b(?:static credentials?|default credentials?) backdoor\b"
+    r"|\b(?:in|within) loader in\b"
     r"|\b(?:malware|ransomware) (?:use|involvement) (?:as |is )?unknown\b", re.I)
 ACTOR_HISTORY = re.compile(
     r", (?:which|who) (?:is |are )?known for [^,]{1,100}, (?:(?:has|have) )?in the past\b", re.I)
@@ -452,10 +461,11 @@ COMPARISON = re.compile(r"\b(?:variant of|alongside|similar to|shares similariti
                         r"unrelated to|compared (?:with|to))\b", re.I)
 OTHER_SUBJECT = re.compile(r"\b(?:a similar (?:flaw|bug|issue)|(?:one|an) other (?:flaw|issue|bug)|"
                            r"(?:an|the) unrelated (?:flaw|issue|bug))\b", re.I)
-LIST_LEAD = re.compile(r"\b(?:listed (?:below|here)|as follows|list of (?:the )?(?:flaws|vulnerabilities))\b", re.I)
+LIST_LEAD = re.compile(r"\b(?:listed (?:below|here)|as follows|list of (?:the )?(?:flaws|vulnerabilities|issues|bugs))\b", re.I)
 SUBSET = re.compile(r"\b(?:only one|one of|including one|one that|one (?:was|is|has)|"
                     r"some of|at least one|one reportedly)\b", re.I)
-IMPACT = re.compile(r"\b(?:allows?|allowing|enabling|enables?|lets?|risk of|possibility of)\b", re.I)
+IMPACT = re.compile(r"\b(?:allows?|allowing|enabling|enables?|lets?|risk of|possibility of|"
+                    r"exposes? .{1,60} to)\b", re.I)
 BUILT_IN = re.compile(r"\b(?:built-in|hardcoded|hard-coded|embedded|hidden) backdoor\b|"
                       r"\bbackdoor (?:in|flaw|vulnerability)\b", re.I)
 PAYLOAD = re.compile(r"\b(?:deployed|installed|delivered|distributed|payloads?|dropped)\b", re.I)
@@ -465,16 +475,57 @@ REFERENCE = re.compile(r"\b(?:that|the|this) (?:same )?(?:flaw|vulnerability|bug
 IDENTIFICATION = re.compile(
     r"\b(?:tracked|identified|catalogued|cataloged|designated|assigned|indexed|known) "
     r"(?:as |under |the (?:identifier|CVE identifier) )?CVE-\d{4}-\d{4,7}\b"
+    r"|\b(?:flaw|bug|vulnerability|issue) \(\s*CVE-\d{4}-\d{4,7}\b"
     r"|^(?:the |this )?(?:security )?(?:flaw|issue|bug|vulnerability)\b", re.I)
 CLAUSE_BREAK = re.compile(r";\s+|,\s+(?:whereas|while|but|however|in contrast)\s+", re.I)
+DEMO = re.compile(r"\b(?:at|during|in) (?:a |the )?(?:recent |annual )?(?:pwn2own|hacking (?:contest|competition)|"
+                  r"(?:controlled )?(?:lab|test environment|demonstration))\b", re.I)
+FORECAST = re.compile(r"\b(?:expects?|anticipates?|predicts?|prepares? for|risk of|potential for) "
+                      r".{0,45}\b(?:exploitation|attacks?|exploit attempts?)\b"
+                      r"|\b(?:an? )?attacker (?:using|with) .{1,65}\b(?:could|might|may|can)\b", re.I)
+CATALOG_NAME = re.compile(r"\bknown exploited vulnerabilities(?:\s*\(KEV\))?(?: catalog)?\b", re.I)
+COUNTED = re.compile(r"\b(two|three|four|five|six|seven|eight|nine|ten|[1-9]\d?)\s+"
+                     r"(?:[\w-]+\s+){0,4}(?:flaws|bugs|issues|vulnerabilities|zero-days|CVEs)\b", re.I)
+COUNT_WORDS = "zero one two three four five six seven eight nine ten".split()
+PAIR_REFERENCE = re.compile(r"^both (?:flaws |vulnerabilities |bugs |issues )?(?:are|have|were|had)\b", re.I)
+CHAIN_REFERENCE = re.compile(r"\b(?:the|this) (?:exploit |attack )?chain (?:combines|includes|uses|links) two\b", re.I)
+AFFILIATION = re.compile(r"\b(?:affiliated (?:with|to)|working with|partnered with)\b.{0,90}\bransomware\b", re.I)
+
+
+def claim_ids(text, ids):
+    """Limit a claim about one member of a list to the ID named in that clause."""
+    if len(ids) > 1:
+        qualifier = SUBSET.search(text)
+        if qualifier:
+            named = {c.upper() for c in CVE_PATTERN.findall(text[qualifier.end():])}
+            return named & ids if len(named) == 1 else set()
+    return ids
+
+
+def shared_headline(title, subjects):
+    """A catalog name or a count smaller than the list cannot cover all IDs."""
+    subject = CATALOG_NAME.sub("", title)
+    if not COLLECTIVE.search(subject) or SUBSET.search(subject):
+        return False
+    match = COUNTED.search(subject)
+    if not match:
+        return True
+    count = match[1].lower()
+    return len(subjects) <= (int(count) if count.isdigit() else COUNT_WORDS.index(count))
 
 
 def sentence_signals(sentence):
     """Return (generic malware words, exploitation phrases, named families) for one sentence."""
     if NEGATION_RE.search(sentence):
         return set(), set(), set()
+    if (DEMO.search(sentence) or FORECAST.search(sentence)) and not re.search(
+            r"\b(?:in the wild|active exploitation|actively exploited|ongoing attacks)\b", sentence, re.I):
+        return set(), set(), set()
     if PAST_REPORT.search(sentence):
-        return set(), {"reported possible past exploitation"}, set()
+        # Preserve an explicitly described payload preceding a conditional impact.
+        observed = re.split(r"\b(?:may|could|might)\b", sentence, maxsplit=1, flags=re.I)[0]
+        malware = {m.lower() for m in MALWARE_RE.findall(MALWARE_CONTEXT.sub(" ", observed))}
+        return malware, {"reported possible past exploitation"}, set()
     if ACTOR_HISTORY.search(sentence) and not CVE_PATTERN.search(sentence):
         return set(), set(), set()
     # Preserve an observation made before a separate statement of possible impact.
@@ -486,12 +537,20 @@ def sentence_signals(sentence):
     # Product names and risk statements aren't evidence of malware delivery.
     malware_text = MALWARE_CONTEXT.sub(" ", sentence)
     malware = {m.lower() for m in MALWARE_RE.findall(malware_text)}
+    if re.search(r"\b(?:deploy|deliver|install|drop)(?:s|ed|ing|ped|ping)? malicious files\b", malware_text, re.I):
+        malware.add("malicious files")
     if IMPLANTED_CODE.search(malware_text):
         malware.add("implanted malicious code")
     if re.search(r"\b(?:deploy|install|dropp?)(?:ed|s|ing)?\b.{0,45}\bremote access tool\b", malware_text, re.I):
         malware.add("remote access tool")
     exploit = {m.lower() for m in EXPLOIT_RE.findall(sentence)}
     names = {CANONICAL_NAME.get(m.lower(), m) for m in MALWARE_NAME_RE.findall(sentence)}
+    # RomCom can name either the group or its payload.
+    if re.search(r"\b(?:(?:group|actor|gang) RomCom|RomCom (?:group|actor|gang))\b", sentence, re.I):
+        names.discard("RomCom")
+    if AFFILIATION.search(sentence) and not (CVE_PATTERN.search(sentence) or PAYLOAD.search(sentence)):
+        malware.clear()
+        names.clear()
     if not exploit and (OBSERVED_USE.search(sentence) or INCIDENT_USE.search(sentence)):
         exploit.add("reported use")
     if not exploit and PROBING.search(sentence):
@@ -544,10 +603,10 @@ def analyse_article(title, body):
     if title_ids:
         for clause in clauses(title):
             ids = mentions(clause)
-            for cve in ids:
+            for cve in claim_ids(clause, ids):
                 attach(cve, sentence_signals(clause), len(ids) == 1)
     elif not ROUNDUP.search(title):
-        if len(subjects) == 1 or (COLLECTIVE.search(title) and not SUBSET.search(title)):
+        if len(subjects) == 1 or shared_headline(title, subjects):
             for cve in subjects:
                 attach(cve, headline)
 
@@ -583,9 +642,19 @@ def analyse_article(title, body):
     for i, (para, sentence, ids, signals) in enumerate(parts):
         if not ids:
             continue
-        primary = mentions(COMPARISON.split(sentence, 1)[0])
+        primary = claim_ids(sentence, mentions(COMPARISON.split(sentence, 1)[0]))
         for cve in primary:
             attach(cve, signals, len(ids) == 1)
+        if len(ids) == 2 and ids == all_ids and primary == ids and not COMPARISON.search(sentence):
+            if i + 1 < len(parts):
+                _, follow, refs, extra = parts[i+1]
+                if not refs and PAIR_REFERENCE.search(follow) and not SUBSET.search(follow):
+                    for cve in ids:
+                        attach(cve, extra)
+            if (i <= 2 and CHAIN_REFERENCE.search(sentence) and not title_ids
+                    and not SUBSET.search(title) and not ROUNDUP.search(title)):
+                for cve in ids:
+                    attach(cve, headline)
         # A singular headline can refer to a newly identified flaw while a
         # subsequent sentence mentions an older patch for another issue.
         if (len(all_ids) > 1 and len(ids) == 1 and not title_ids and i <= 2
@@ -652,12 +721,15 @@ def analyse_article(title, body):
                 if len(all_ids) > 1 and (step < 0 or not REFERENCE.search(text)):
                     break
                 attach(cve, cues)
-        # Allow a follow-on payload description after an observed incident in a
-        # single-CVE paragraph. Never carry this inference to another topic.
+        # A single-CVE account can put observed delivery at the start of the
+        # next paragraph. Never carry this inference to another topic.
         if len(all_ids) == 1 and results[cve]["terms"] - WEAK_EXPLOIT_CUES:
             after_payload = False
-            for p, text, other_ids, cues in parts[i+1:i+5]:
-                if p != para or other_ids or TOPIC_CHANGE.search(text):
+            for offset, (p, text, other_ids, cues) in enumerate(parts[i+1:i+5], 1):
+                if other_ids or TOPIC_CHANGE.search(text) or OTHER_SUBJECT.search(text):
+                    break
+                if p != para and not (p == para + 1 and offset == 1
+                                      and PAYLOAD.search(text) and not ROUNDUP.search(title)):
                     break
                 if NEGATION_RE.search(text) or HYPOTHETICAL_RE.search(text):
                     break

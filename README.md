@@ -2,7 +2,7 @@
 
 [![Monitor workflow](https://github.com/vigneshkumarkasani/threat-intel-monitor/actions/workflows/monitor.yml/badge.svg)](https://github.com/vigneshkumarkasani/threat-intel-monitor/actions/workflows/monitor.yml)
 
-[Seven-day feed (JSON)](https://raw.githubusercontent.com/vigneshkumarkasani/threat-intel-monitor/dashboard-data/feed.json) · [Confidence scoring](#confidence-scoring) · [Validation report](evaluation/MULTISOURCE.md) · [Local preview](#local-preview) · [Deployment](#deployment)
+[Seven-day feed (JSON)](https://raw.githubusercontent.com/vigneshkumarkasani/threat-intel-monitor/dashboard-data/feed.json) · [Confidence scoring](#confidence-scoring) · [Validation report](evaluation/PRECISION.md) · [Local preview](#local-preview) · [Deployment](#deployment)
 
 A Python monitor for tracking how the evidence around a CVE changes. It reads public advisories and threat reports, flags possible malware links and exploitation reports, and sends Telegram alerts with links back to the source.
 
@@ -85,11 +85,13 @@ The digest keeps the highest score for each claim per CVE. Repeated stories do n
 
 ## Classification accuracy
 
-The monitor identified **105 of 106 reported exploitation cases (99.1% recall)** in a [held-out sample from three publishers](evaluation/MULTISOURCE.md). It flagged 115 cases, including 10 false positives, for **91.3% precision**. Across all three labels it classified 237 of 255 article–CVE pairs correctly (92.9%). The sample covers 189 headlines and feed excerpts labeled by an AI reviewer.
+The monitor reached **98.04% precision and 96.15% recall** for reported exploitation on a [held-out sample from three publishers](evaluation/PRECISION.md). Across 224 articles, it flagged 102 article–CVE pairs. Of those, 100 were correct. It missed four of the 104 exploitation cases. Across all three labels it classified 254 of 260 pairs correctly (97.7%).
 
-The previous version scored the same on this holdout. The changes recovered 19 additional exploitation cases on the three development sets and all three misses from the [earlier single-publisher benchmark](evaluation/VALIDATION.md). Shared claims, qualified reports and references across paragraphs now have broader coverage. A claim inferred from context receives no same-sentence confidence bonus.
+The [previous version](https://github.com/vigneshkumarkasani/threat-intel-monitor/tree/260c1b9ae4ab58cf5c6c0ca51733e40f4f648b9c) made the same predictions on the holdout. On the [earlier 255-pair sample](evaluation/MULTISOURCE.md) used to improve the rules, false exploitation labels fell from ten to zero. The new rules narrow shared claims in multi-CVE reports and separate demonstrations and forecasts from reported incidents.
 
-Run `python -X utf8 evaluate.py --saved` to recalculate the [holdout metrics](evaluation/HOLDOUT.md) from saved predictions. [Replay instructions](evaluation/MULTISOURCE.md#replay) explain how to run the classifier against archived inputs. Run `python -X utf8 evaluate.py` for the [synthetic benchmark](evaluation/RESULTS.md). [Classification checks](.github/workflows/evaluation.yml) verify the saved results and run the regression tests.
+An AI reviewer labeled headlines and feed excerpts. Performance varied by source, with both metrics at 90.91% for Cyber Security News. See the [publisher breakdown, confusion matrix and errors](evaluation/COMPARISON.md) before applying the figures to another feed.
+
+Run `python -X utf8 evaluate.py --saved --sample precision` to recalculate the comparison from saved predictions. [Replay instructions](evaluation/PRECISION.md#replay) cover reclassification from original XML. Run `python -X utf8 evaluate.py` for the [synthetic benchmark](evaluation/RESULTS.md). [Classification checks](.github/workflows/evaluation.yml) verify saved results and test the rules.
 
 The [36 synthetic cases](evaluation/cases.jsonl) target three labels and include negations, multi-CVE reports and ambiguous headlines. They test classification behavior. They cannot establish accuracy on production traffic, overall feed coverage or the calibration of the confidence weights.
 

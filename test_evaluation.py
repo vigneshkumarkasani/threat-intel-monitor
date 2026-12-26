@@ -10,6 +10,75 @@ import monitor as m
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_catalog_name_does_not_make_a_singular_claim_plural(self):
+        title = "Agency adds one bug to its Known Exploited Vulnerabilities catalog"
+        body = ("CVE-2099-1001 entered the Known Exploited Vulnerabilities catalog. "
+                "Updates address CVE-2099-1001 and CVE-2099-1002.")
+        result = m.analyse_article(title, body)
+        self.assertEqual(m.classify(result["CVE-2099-1001"]), "exploited")
+        self.assertEqual(m.classify(result["CVE-2099-1002"]), "cve")
+
+    def test_exploitation_scope_in_longer_lists(self):
+        for title, body, expected in [
+            ("Two bugs actively exploited",
+             "CVE-2099-1001 and CVE-2099-1002 are actively exploited. "
+             "The vendor fixed CVE-2099-1001, CVE-2099-1002 and CVE-2099-1003.",
+             ["exploited", "exploited", "cve"]),
+            ("Two flaws patched, one of them exploited",
+             "The vendor patched CVE-2099-1001 and CVE-2099-1002, including one "
+             "(CVE-2099-1002) that is actively exploited.", ["cve", "exploited"]),
+            ("", "CVE-2099-1001 and CVE-2099-1002 were fixed. "
+             "Only one was actively exploited.", ["cve", "cve"]),
+            ("Two actively exploited flaws", "CVE-2099-1001 and CVE-2099-1002 were fixed.",
+             ["exploited", "exploited"]),
+        ]:
+            with self.subTest(body=body):
+                result = m.analyse_article(title, body)
+                self.assertEqual([m.classify(item) for item in result.values()], expected)
+
+    def test_demonstrations_and_forecasts(self):
+        for title in ["Bugs exploited at a hacking contest",
+                      "An attacker using a radio could interrupt service",
+                      "Researchers expect widespread exploitation attempts",
+                      "Vendors warn that exploitation is expected"]:
+            with self.subTest(title=title):
+                item = m.analyse_article(title, "The issue is CVE-2099-1001.")["CVE-2099-1001"]
+                self.assertEqual(m.classify(item), "cve")
+        item = m.analyse_article("Bug exploited at a hacking contest",
+                                 "CVE-2099-1001 is now exploited in the wild.")["CVE-2099-1001"]
+        self.assertEqual(m.classify(item), "exploited")
+
+    def test_followup_delivery_needs_an_incident(self):
+        for text, expected in [
+            ("Investigators found that attackers installed backdoors.", "malware"),
+            ("Separately, attackers installed backdoors.", "exploited"),
+            ("The bug could let attackers install backdoors.", "exploited"),
+        ]:
+            body = "CVE-2099-1001 is being exploited.\n\n" + text
+            item = m.analyse_article("", body)["CVE-2099-1001"]
+            self.assertEqual(m.classify(item), expected)
+            self.assertNotIn("malware", item["direct"])
+
+    def test_names_and_product_features_do_not_prove_delivery(self):
+        for text, expected in [
+            ("The RomCom group exploited CVE-2099-1001 in attacks.", "exploited"),
+            ("Attackers exploited CVE-2099-1001 to install RomCom.", "malware"),
+            ("CVE-2099-1001 is a static credential backdoor.", "cve"),
+            ("CVE-2099-1001 was exploited by researchers during the recent hacking contest.", "cve"),
+            ("The operation abused a flaw (CVE-2099-1001) in a targeted attack.", "exploited"),
+            ("The campaign may have exploited CVE-2099-1001.", "exploited"),
+        ]:
+            with self.subTest(text=text):
+                item = m.analyse_article("", text)["CVE-2099-1001"]
+                self.assertEqual(m.classify(item), expected)
+
+    def test_explicit_confirmation_for_pair(self):
+        body = "CVE-2099-1001 and CVE-2099-1002 were fixed. Both have been added to KEV."
+        result = m.analyse_article("", body)
+        for item in result.values():
+            self.assertEqual(m.classify(item), "exploited")
+            self.assertFalse(item["direct"])
+
     def test_cue_scope(self):
         for body, score in [
             ("CVE-2099-1001 is actively exploited.", 70),
@@ -201,6 +270,45 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(ev.excerpt("<p>" + prefix + "CVE-2099-1234567 trailing</p>"),
                          prefix + "CVE-2099-1234567")
         self.assertEqual(len(ev.excerpt("x" * 550)), 500)
+
+    def test_precision_comparison_requires_complete_matching_labels(self):
+        rows = {"a": dict(batch="E", expected="exploited", baseline="cve", source="th"),
+                "b": dict(batch="E", expected="cve", baseline="exploited", source="sa")}
+        results = [("a", "exploited", "missed"), ("b", "cve", "cve")]
+        text = ev.comparison(results, rows)
+        self.assertIn("| All | 260c1b9 | 0 | 1 | 1 |", text)
+        self.assertIn("| All | Revised | 0 | 0 | 1 |", text)
+        for invalid in (results[:1], results + results[:1],
+                        [results[0], ("b", "exploited", "exploited")]):
+            with self.assertRaises(ValueError):
+                ev.comparison(invalid, rows)
+
+    def test_published_precision_comparison(self):
+        rows = ev.read_rows(ev.PRECISION)
+        earlier = {r["link"] for p in (ev.HOLDOUT, ev.MULTISOURCE, ev.DEVELOPMENT)
+                   for r in ev.read_rows(p).values()}
+        dev = ev.read_rows(ev.PRECISION_DEV)
+        self.assertEqual({r["batch"] for r in rows.values()}, {"G"})
+        self.assertEqual({r["batch"] for r in dev.values()}, {"E", "F"})
+        for batch, size, hits, false_alarms, misses in [
+                ("E", 241, 130, 1, 0), ("F", 241, 109, 0, 1), ("G", 260, 100, 2, 4)]:
+            selected = [r for r in (rows if batch == "G" else dev).values() if r["batch"] == batch]
+            self.assertEqual(len(selected), size)
+            self.assertEqual(len({(r["link"], r["cve"]) for r in selected}), size)
+            matrix, rates, _ = ev.metrics([(r["id"], r["expected"], r["prediction"]) for r in selected])
+            self.assertEqual(matrix["exploited", "exploited"], hits)
+            self.assertEqual(rates["exploited"][:3],
+                             (hits + misses, hits / (hits + false_alarms), hits / (hits + misses)))
+            links = {r["link"] for r in selected}
+            self.assertTrue(earlier.isdisjoint(links))
+            self.assertEqual({r["source"] for r in selected}, set(ev.PUBLISHERS))
+            earlier.update(links)
+        for row in rows.values():
+            self.assertRegex(row["sha256"], "^[0-9a-f]{64}$")
+            self.assertNotIn("body", row)
+        results = [(k, r["expected"], r["prediction"]) for k, r in rows.items()]
+        saved = ev.PRECISION.with_name("COMPARISON.md").read_text(encoding="utf-8")
+        self.assertEqual(ev.comparison(results, rows), saved)
 
     def test_replay_scores_the_text_and_rejects_drift(self):
         with TemporaryDirectory() as d:

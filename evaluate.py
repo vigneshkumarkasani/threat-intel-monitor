@@ -13,6 +13,8 @@ CLASSES = ("cve", "exploited", "malware")
 CASES = Path(__file__).parent / "evaluation" / "cases.jsonl"
 HOLDOUT = CASES.with_name("holdout.jsonl")
 MULTISOURCE = CASES.with_name("multisource.jsonl")
+PRECISION = CASES.with_name("precision.jsonl")
+PRECISION_DEV = CASES.with_name("precision_development.jsonl")
 DEVELOPMENT = CASES.with_name("development.jsonl")
 PUBLISHERS = {"th": "The Hacker News", "sa": "Security Affairs", "cs": "Cyber Security News"}
 
@@ -123,15 +125,47 @@ def metrics(results):
     return matrix, scores, correct
 
 
-def report(results, total=None, *, archive=False, publishers=None):
+def exploitation_summary(results):
+    """Calculate false alarms and misses with the same exact-label rule as metrics()."""
+    counts, rates, _ = metrics(results)
+    support, precision, recall, _ = rates["exploited"]
+    hits = counts["exploited", "exploited"]
+    false_alarms = sum(counts[c, "exploited"] for c in CLASSES if c != "exploited")
+    return (f"{hits} | {false_alarms} | {support - hits} | "
+            f"{precision:.2%} | {recall:.2%}")
+
+
+def comparison(results, rows):
+    """Compare predictions on the same cases, never dropping a missed CVE."""
+    if len(results) != len(rows) or {key for key, _, _ in results} != rows.keys():
+        raise ValueError("The comparison requires every labeled pair exactly once")
+    for key, expected, _ in results:
+        if expected != rows[key]["expected"] or rows[key]["source"] not in PUBLISHERS:
+            raise ValueError(f"Invalid comparison row for {key}")
+    baseline = [(key, t, rows[key]["baseline"]) for key, t, _ in results]
+    lines = ["# Exploitation precision and recall", "",
+             "See [sampling and limitations](PRECISION.md). Counts are article–CVE pairs.", "",
+             "| Publisher | Version | Hits | False positives | Misses | Precision | Recall |",
+             "|---|---|---:|---:|---:|---:|---:|"]
+    for source, publisher in [*PUBLISHERS.items(), (None, "All")]:
+        for name, values in [("260c1b9", baseline), ("Revised", results)]:
+            subset = [r for r in values if source is None or rows[r[0]]["source"] == source]
+            if subset:
+                lines.append(f"| {publisher} | {name} | {exploitation_summary(subset)} |")
+    return "\n".join(lines) + "\n\n" + report(results, comparison_table=True)
+
+
+def report(results, total=None, *, archive=False, publishers=None, comparison_table=False):
     matrix, scores, correct = metrics(results)
     n = len(results)
     macro = sum(row[3] for row in scores.values()) / len(CLASSES)
-    if publishers is not None:
+    if comparison_table:
+        lines = ["## Revised classifier across all labels"]
+    elif publishers is not None:
         lines = ["# Three-publisher holdout", "", "Each case is a distinct article and CVE pair. "
-                 "See [sampling and limitations](MULTISOURCE.md).", "",
-                 "| Publisher | Pairs | Exploited found | Recall | Precision | False positives |",
-                 "|---|---:|---:|---:|---:|---:|"]
+                 "See [sampling and limitations](MULTISOURCE.md).", ""]
+        lines += ["| Publisher | Pairs | Exploited found | Recall | Precision | False positives |",
+                  "|---|---:|---:|---:|---:|---:|"]
         for code, name in [*PUBLISHERS.items(), (None, "All")]:
             subset = [r for r in results if code is None or publishers[r[0]] == code]
             if not subset:
@@ -181,19 +215,27 @@ def main():
                       help="Replay the final three-publisher sample from local XML files")
     mode.add_argument("--saved", action="store_true",
                       help="Recompute holdout metrics from saved predictions without running the classifier")
+    parser.add_argument("--sample", choices=("recall", "precision"),
+                        help="Choose an archive for --saved or --multisource (default: recall)")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--export", type=Path, help="Create a new blind review JSONL")
     action.add_argument("--labels", type=Path, help="Score a fully reviewed JSONL")
     args = parser.parse_args()
     if bool(args.snapshot) != bool(args.export or args.labels):
         parser.error("Use --snapshot with either --export or --labels")
+    if args.sample and not (args.multisource or args.saved):
+        parser.error("--sample requires --multisource or --saved")
     if args.multisource or args.saved:
-        rows = read_rows(MULTISOURCE)
+        manifest = PRECISION if args.sample == "precision" else MULTISOURCE
+        rows = read_rows(manifest)
         if args.saved:
             results = [(key, row["expected"], row["prediction"]) for key, row in rows.items()]
         else:
-            results = archive_results(sorted(args.multisource.glob("*.xml")), MULTISOURCE, excerpts=True)
-        print(report(results, publishers={k: r["source"] for k, r in rows.items()}), end="")
+            results = archive_results(sorted(args.multisource.glob("*.xml")), manifest, excerpts=True)
+        if args.sample == "precision":
+            print(comparison(results, rows), end="")
+        else:
+            print(report(results, publishers={k: r["source"] for k, r in rows.items()}), end="")
         return
     if args.archive:
         print(report(archive_results(args.archive), archive=True), end="")
