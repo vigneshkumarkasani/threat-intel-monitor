@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src https://cdn.jsdelivr.net; img-src data:; connect-src https://raw.githubusercontent.com/vigneshkumarkasani/threat-intel-monitor/; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="A live view of CVEs reported as exploited or linked to malware, and the public sources reporting them.">
+<title>Threat Intel Monitor</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23070b14'/%3E%3Cg fill='none' stroke='%235aa9ff' stroke-width='2.5'%3E%3Ccircle cx='16' cy='16' r='13'/%3E%3Ccircle cx='16' cy='16' r='7.5' opacity='.55'/%3E%3C/g%3E%3Ccircle cx='16' cy='16' r='3.5' fill='%23ff4d5e'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2"><circle cx="16" cy="16" r="14"/><circle cx="16" cy="16" r="8.5" opacity=".5"/><path d="M16 16 27 7"/></g><circle class="core" cx="16" cy="16" r="3.5"/></svg>
+  <strong>Threat Intel Monitor</strong>
+  <span id="live" class="live" role="status">Connecting</span>
+  <time id="clock"></time>
+  <input id="q" type="search" placeholder="Search CVE, product, malware" aria-label="Search CVE, product, malware or source" autocomplete="off">
+  <a href="https://github.com/vigneshkumarkasani/threat-intel-monitor">GitHub</a>
+</header>
+<main>
+  <div class="left">
+    <section class="panel"><h2>Show</h2><div id="views" class="views"></div></section>
+    <section class="panel days"><h2>Findings per day</h2><div id="days"></div></section>
+    <section class="panel health"><h2>Sources</h2><p id="health"></p></section>
+  </div>
+  <section class="map" aria-label="Live report map">
+    <dl id="stats"></dl>
+    <canvas id="map" role="img" aria-label="Sources around the edge send reports to the CVEs they name. CVEs that CISA confirms as exploited sit in the centre. The same reports are listed in the table."></canvas>
+    <div id="tip" hidden></div>
+    <div class="play"><button type="button" id="play">Pause</button><span id="now"></span></div>
+  </section>
+  <section class="panel feed"><h2>Latest reports <span id="count"></span></h2>
+    <div class="scroll" tabindex="0" role="region" aria-label="Latest reports"><table><thead><tr><th>Time</th><th>Status</th><th>CVE</th><th>Report</th><th>Source</th><th class="n">CVSS</th></tr></thead><tbody id="rows"></tbody></table><p id="none" hidden>No reports match.</p></div></section>
+  <div class="right" id="right">
+    <section class="panel"><h2>Most likely to be attacked</h2><p class="sub">EPSS, chance of attacks in the next 30 days</p><ol id="epss" class="bars"></ol></section>
+    <section class="panel"><h2>Busiest sources</h2><p class="sub">Findings in the last 7 days</p><ol id="sources" class="bars"></ol></section>
+    <section class="panel" id="malBox"><h2>Malware named</h2><p class="sub">Findings in the last 7 days</p><ol id="malware" class="bars"></ol></section>
+  </div>
+  <aside id="detail" class="panel" hidden tabindex="-1" aria-label="CVE details"></aside>
+</main>
+<noscript>This page needs JavaScript to load the reports.</noscript>
+<script src="app.js"></script>
+</body>
+</html>
