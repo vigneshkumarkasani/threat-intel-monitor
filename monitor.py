@@ -1221,12 +1221,21 @@ def write_dashboard(state, kev, sources_watched):
             malware[name] = malware.get(name, 0) + 1
         sources[f["source"]] = sources.get(f["source"], 0) + 1
 
+    # Findings per checked source, so the site can tell a quiet source from a failed one.
+    # Bluesky and X findings carry the account name, but each search is checked as one source.
+    counts = dict.fromkeys(state.get("source_health", {}), 0)
+    for name, n in sources.items():
+        checked = name if name in counts else name.split(" @")[0]
+        if checked in counts:
+            counts[checked] += n
+
     def unique_cves(kind):
         return len({f["cve"] for f in recent if f["kind"] == kind and f.get("cve")})
 
     feed = {
         "generated": now_utc().isoformat(timespec="seconds"),
         "source_health": state.get("source_health", {}),
+        "source_findings": counts,
         "sources_watched": sources_watched,
         "totals": {
             "new_cves": len({f["cve"] for f in recent if f.get("cve")}),

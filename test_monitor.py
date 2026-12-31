@@ -396,6 +396,19 @@ class SourceHealthTests(unittest.TestCase):
         self.assertIsNone(row["error"])
         self.assertEqual(row["failures"], 0)
 
+    def test_dashboard_counts_findings_for_every_checked_source(self):
+        now = m.now_utc()
+        old = (now - m.timedelta(days=8)).isoformat(timespec="seconds")
+        found = [("Example", 0), ("Example", 1), ("Bluesky @one.example", 2), ("Bluesky @two.example", 3), ("Removed", 4)]
+        self.state["findings"] = [dict(finding(), source=s, link=f"https://example.org/{n}", time=now.isoformat(timespec="seconds"))
+                                  for s, n in found]
+        self.state["findings"].append(dict(finding(), source="Quiet", link="https://example.org/old", time=old))
+        self.state["source_health"] = {s: {"failures": 0} for s in ("Example", "Bluesky", "Quiet")}
+        m.write_dashboard(self.state, {}, 3)
+        data = json.loads((self.folder / "feed.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["source_findings"], {"Example": 2, "Bluesky": 2, "Quiet": 0})
+        self.assertEqual(self.state["source_health"]["Example"], {"failures": 0})
+
     def test_empty_kev_does_not_reset_or_seed_memory(self):
         with patch.object(m, "fetch", return_value=b'{"vulnerabilities":[]}'):
             result = m.run_source(self.state, "CISA KEV", m.check_kev, "example.org", "run")
