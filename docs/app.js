@@ -236,9 +236,9 @@ function mark() { for (const r of $('rows').children) r.classList.toggle('sel', 
 function bars(id, list, fn) {
   const max = Math.max(...list.map(x => x.v), 1e-9);
   $(id).replaceChildren(...list.map(x => {
-    const i = el('i'), kids = [el('em', '', x.name), el('b', '', x.show)];
+    const i = el('i'), kids = [el('em', '', x.name), x.note ? el('small', '', x.note) : null, el('b', '', x.show)];
     i.style.width = 100 * x.v / max + '%';
-    return el('li', '', i, fn ? button('', () => fn(x), ...kids) : el('span', '', ...kids));
+    return el('li', x.bad ? 'bad' : '', i, fn ? button('', () => fn(x), ...kids) : el('span', '', ...kids));
   }));
 }
 function render() {
@@ -265,11 +265,20 @@ function side() {
   const seen = entries.flatMap(e => e.rows.filter(r => r.cve && r.epss != null).map(r => ({name: r.id, v: r.epss, show: pct(r.epss), e}))).sort((a, b) => b.v - a.v).slice(0, 8);
   bars('epss', seen, x => open(x.e)); $('epss').classList.add('threat');
   const plain = l => (l || []).map(x => ({name: x.name, v: x.count, show: n(x.count)}));
-  bars('sources', plain(feed.top_sources)); bars('malware', plain(feed.top_malware)); $('malBox').hidden = !(feed.top_malware || []).length;
+  sourceList(); bars('malware', plain(feed.top_malware)); $('malBox').hidden = !(feed.top_malware || []).length;
   const days = feed.per_day || [], max = Math.max(1, ...days.map(d => d.count));
   $('days').replaceChildren(...days.map(d => { const i = el('i'); i.style.height = Math.max(2, Math.round(52 * d.count / max)) + 'px'; return el('div', '', el('b', '', d.count), i, new Date(d.day + 'T12:00').toLocaleDateString(undefined, {weekday: 'short'})); }));
-  const h = Object.entries(feed.source_health || {}), bad = h.filter(([, s]) => s.failures > 0).map(([k]) => k);
-  $('health').textContent = bad.length ? h.length - bad.length + ' of ' + h.length + ' working. Failing: ' + bad.join(', ') + '.' : 'All ' + h.length + ' working at the last check.';
+}
+/* Failed means the source could not be read. Quiet means it was read, but nothing in it was a finding. */
+function sourceList() {
+  const counts = feed.source_findings;
+  const list = Object.entries(feed.source_health || {}).map(([name, s]) => {
+    const n = counts?.[name];
+    return {name, v: n || 0, show: n == null ? '' : n.toLocaleString(), bad: s.failures > 0, note: s.failures > 0 ? 'failed ' + s.failures + '×' : n === 0 ? 'quiet' : ''};
+  }).sort((a, b) => b.bad - a.bad || b.v - a.v || a.name.localeCompare(b.name));
+  const bad = list.filter(s => s.bad).length, quiet = list.filter(s => s.note === 'quiet').length;
+  bars('sources', list);
+  $('health').textContent = (bad ? list.length - bad + ' of ' + list.length + ' working' : 'All ' + list.length + ' working') + (quiet ? ', ' + quiet + ' quiet' : '') + (counts ? '. Findings in 7 days' : '');
 }
 function status() {
   $('clock').textContent = new Date().toLocaleString(undefined, {weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false, timeZoneName: 'short'});
