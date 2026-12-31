@@ -23,7 +23,6 @@
   <div class="left">
     <section class="panel"><h2>Show</h2><div id="views" class="views"></div></section>
     <section class="panel days"><h2>Findings per day</h2><div id="days"></div></section>
-    <section class="panel health"><h2>Sources</h2><p id="health"></p></section>
   </div>
   <section class="map" aria-label="Live report map">
     <dl id="stats"></dl>
@@ -35,7 +34,7 @@
     <div class="scroll" tabindex="0" role="region" aria-label="Latest reports"><table><thead><tr><th>Time</th><th>Status</th><th>CVE</th><th>Report</th><th>Source</th><th class="n">CVSS</th></tr></thead><tbody id="rows"></tbody></table><p id="none" hidden>No reports match.</p></div></section>
   <div class="right" id="right">
     <section class="panel"><h2>Most likely to be attacked</h2><p class="sub">EPSS, chance of attacks in the next 30 days</p><ol id="epss" class="bars"></ol></section>
-    <section class="panel"><h2>Busiest sources</h2><p class="sub">Findings in the last 7 days</p><ol id="sources" class="bars"></ol></section>
+    <section class="panel"><h2>Sources</h2><p class="sub" id="health">Findings in the last 7 days</p><ol id="sources" class="bars all"></ol></section>
     <section class="panel" id="malBox"><h2>Malware named</h2><p class="sub">Findings in the last 7 days</p><ol id="malware" class="bars"></ol></section>
   </div>
   <aside id="detail" class="panel" hidden tabindex="-1" aria-label="CVE details"></aside>
