@@ -61,6 +61,8 @@ flowchart LR
 
 Standalone malware stories remain available to the dashboard. Telegram delivery for those stories is optional.
 
+When a social post has no title, the monitor builds a preview of about 140 characters. It finishes any CVE number that crosses the cutoff so a partial number cannot generate an extra alert.
+
 **Enrichment.** NVD supplies vulnerability descriptions and CVSS severity. FIRST EPSS provides an exploitation probability estimate. Neither score establishes that exploitation has occurred.
 
 ## Confidence scoring
@@ -147,6 +149,8 @@ GitHub Actions supplies `GITHUB_TOKEN` for the workflow. Keep bot credentials an
 
 The [workflow](.github/workflows/monitor.yml) schedules checks at minutes **07, 27 and 47** of each hour. This deployment also uses an external scheduler to dispatch runs roughly every five minutes. A fork inherits the 20-minute schedule only. The digest runs on the first eligible check at or after 09:00 IST.
 
+On this repository, each completed monitor run also triggers the [ZeroWatch backup check](.github/workflows/zerowatch-backup.yml). It refreshes the public mirror when the mirror is missing or the newest core data is at least 29 minutes old. The [ZeroWatch notification workflow](.github/workflows/zerowatch.yml) then checks for changes using its own delivery history. Its independent schedule remains enabled as a fallback.
+
 | Branch | File | Contents |
 | --- | --- | --- |
 | `bot-memory` | `seen.json` | Seen links, findings, enrichment cache, alert history, Telegram message IDs, timelines and pending messages |
@@ -154,9 +158,16 @@ The [workflow](.github/workflows/monitor.yml) schedules checks at minutes **07, 
 
 Each branch holds a replacement snapshot. **In a public repository, both branches are public**, including queued message text and source links. Use a private deployment for sensitive monitoring.
 
+### Source health
+
+The Actions summary and warnings identify failed sources even when other feeds succeed. The daily digest flags sources with three or more consecutive failed checks. A successful check clears the warning. Skipped checks, such as a Bluesky search between polling intervals, leave the previous result in place.
+
+The dashboard's `source_health` object records the latest attempt for each checked RSS or Atom feed, CISA KEV, the GitHub Advisory Database and enabled social searches. Each entry includes `last_checked`, `last_success`, `failures` and `error`. Times are UTC. Errors contain only the failure type or HTTP status. A feed with no usable links counts as a failed check. If the KEV catalog is unavailable, items with a CVE have `in_kev: null` and Telegram shows “KEV unavailable”.
+
 ### Operating limits
 
-- **Coverage.** Up to ten feeds download concurrently. Individual feed failures are logged. Check the final feed count in the [run logs](https://github.com/vigneshkumarkasani/threat-intel-monitor/actions) because a successful run can still have missing sources.
+- **Coverage.** Up to ten feeds download concurrently. A successful read establishes that a source responded with usable data. It cannot establish that the publisher has posted every advisory.
+- **Enrichment.** The monitor keeps the 500 most recent NVD lookups by timestamp across restarts. It attempts a refresh when a cached record is at least three days old.
 - **Delivery.** Each run caps instant alerts at 30 before an overflow notice. Failed messages remain eligible for retry for up to 12 hours.
 - **Retention.** Findings are kept for seven days, alert history for 14 days and article links for up to 45 days, capped at 60,000 links.
 - **Dashboard counts.** The export keeps the latest item per CVE and category, or per link and category for stories without a CVE. Daily totals count findings, so they can exceed the number of displayed items.
@@ -174,11 +185,14 @@ Edit these values in [sources.json](sources.json). A plain CVE is a mention with
 | `watchlist.terms` | Product and vendor names | Case-insensitive phrase matching across titles, summaries, NVD descriptions and KEV details. Matches get a watchlist tag and appear first in the digest. |
 | `alerts.new_cve_instant` | `watchlist_critical` | Require both a watchlist match and the CVSS threshold. Use `all` for every plain CVE or `none` for digest only. |
 | `alerts.critical_cvss` | `9.0` | Inclusive threshold in `watchlist_critical` mode. Plain CVEs without an available score go to the digest. |
+| `alerts.digest_social_sources` | `["Bluesky @exploitpulse.bsky.social"]` | Send exploitation claims supported solely by listed social accounts to the digest. Use exact source names, ignoring case, or `[]` to disable. |
 | `grouping.min_alerts_per_vendor` | `3` | Group eligible plain CVEs outside the watchlist by vendor. Set to `0` to disable. |
 | `watchlist.mute_other_new_cves` | `false` | Deliver non-watchlist plain CVE notices silently when enabled. |
 | `malware_news.alerts` | `false` | Include standalone malware stories in instant alerts and the digest when enabled. |
 
 With the default filter, non-watchlist plain CVEs appear in the digest, where vendor grouping still applies. Set the instant mode to `all` to receive those groups on Telegram during the day. Groups include up to 15 CVEs per message. Ambiguous vendor matches stay separate.
+
+The social filter preserves immediate alerts for watchlist matches, known KEV entries, malware links and exploitation reports from other sources. A deferred report stays on the dashboard and leaves the CVE eligible for a later instant alert if another source reports exploitation.
 
 ## Offline tests
 

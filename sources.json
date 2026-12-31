@@ -129,7 +129,8 @@
     "alerts": false
   },
   "alerts": {
-    "_note": "new_cve_instant decides which plain new CVEs (no sign of exploitation yet) send an instant alert: 'watchlist_critical' = only watchlist products with CVSS >= critical_cvss, 'all' = every one, 'none' = never. The rest always appear in the daily digest. Exploited, malware, KEV and public-exploit alerts are never affected.",
+    "_note": "new_cve_instant controls plain CVEs. digest_social_sources applies only to exploitation reports from the named social sources alone. Watchlist matches and KEV entries stay immediate. Set the list to [] to disable this filter.",
+    "digest_social_sources": ["Bluesky @exploitpulse.bsky.social"],
     "new_cve_instant": "watchlist_critical",
     "critical_cvss": 9.0
   }

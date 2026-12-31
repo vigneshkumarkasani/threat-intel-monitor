@@ -13,7 +13,8 @@ for new CVEs and malware, and reports them on Telegram within minutes:
       💥 a public exploit, PoC, Metasploit module or Nuclei template for a CVE
     A CVE is alerted again only when its news gets more serious
     (new CVE -> exploited -> malware -> KEV), so one story copied by ten
-    sites sends one alert. Social posts alert only on exploitation/malware.
+    sites sends one alert. Selected social accounts can be digest-only for
+    exploitation claims outside the watchlist and KEV.
   * DAILY DIGEST (once a day, at DIGEST_TIME_IST)
       everything from the last 24 hours, grouped by CVE, with CVSS, EPSS,
       KEV status, named malware and how many sources reported it
@@ -244,9 +245,64 @@ def save_state(state):
                         if (parse_time(v) or now_utc()) > cutoff_alerts}
     state["cards"] = {c: card for c, card in state.get("cards", {}).items()
                       if (parse_time(card.get("time")) or now_utc()) > cutoff_alerts}
-    state["nvd_cache"] = dict(list(state.get("nvd_cache", {}).items())[-500:])
+    # JSON sorts keys by CVE on disk. Use the UTC lookup timestamps for eviction.
+    cache = state.get("nvd_cache", {})
+    if len(cache) > 500:
+        cache = dict(sorted(cache.items(), key=lambda item: item[1].get("time") or "")[-500:])
+    state["nvd_cache"] = cache
     state["last_run"] = now_utc().isoformat(timespec="seconds")
     STATE_FILE.write_text(json.dumps(state, indent=1, sort_keys=True), encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Source health. Keep exception text and request URLs out of public state.
+# ---------------------------------------------------------------------------
+
+def record_health(state, name, error=None):
+    row = state.setdefault("source_health", {}).setdefault(name, {})
+    row.setdefault("last_success", None)
+    row["last_checked"] = now_utc().isoformat(timespec="seconds")
+    if error is None:
+        row.update(last_success=row["last_checked"], failures=0, error=None)
+        return
+    reason = f"HTTP {error.code}" if isinstance(error, urllib.error.HTTPError) else type(error).__name__
+    row.update(error=reason, failures=row.get("failures", 0) + 1)
+    log(f"{name}: {reason} ({row['failures']} consecutive failures)")
+
+
+def run_source(state, name, check, *args):
+    """A skipped check returns None. A successful check may find zero new items."""
+    try:
+        result = check(state, *args)
+    except Exception as err:
+        record_health(state, name, err)
+        return None
+    if result is not None:
+        record_health(state, name)
+    return result
+
+
+def report_health(state, reached, total):
+    rows = state.get("source_health", {})
+    lines = ["## Threat Intel Monitor", f"{reached}/{total} RSS and Atom feeds read.", ""]
+    failures = [name for name, row in rows.items() if row["failures"]]
+    for name in sorted(failures):
+        row = rows[name]
+        last = row.get("last_success") or "no successful check recorded"
+        line = f"{name} ({row['error']}) — {row['failures']} consecutive failures. Last success {last}."
+        lines.append("- " + line)
+        if os.getenv("GITHUB_ACTIONS") == "true":
+            safe = line.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            print(f"::warning title=Source unavailable::{safe}", flush=True)
+    if not failures:
+        lines.append("No source failures recorded.")
+    summary = os.getenv("GITHUB_STEP_SUMMARY")
+    if summary:
+        try:
+            with open(summary, "a", encoding="utf-8") as out:
+                print("\n".join(lines), file=out)
+        except OSError:
+            log("Could not write the Actions summary")
 
 
 # ---------------------------------------------------------------------------
@@ -259,6 +315,8 @@ def check_kev(state, kev_url, run_id):
     entries = data.get("vulnerabilities", [])
     log(f"KEV catalog has {len(entries)} entries")
     kev = {e["cveID"].upper(): e for e in entries if e.get("cveID")}
+    if not kev:
+        raise ValueError("Empty KEV catalog")
 
     first_run = "kev" not in state
     seen = set(state.get("kev", []))
@@ -854,7 +912,17 @@ def record_item(state, source, source_type, title, link, body, run_id):
     social = source_type == "social"
     if not title:  # social posts have no headline: use the start of the text
         text = strip_html(body).replace("\n\n", " ")
-        title = text[:140] + ("…" if len(text) > 140 else "")
+        # The classifier reads both the preview and the body. A clipped CVE
+        # can look like a different, valid ID, so finish it before truncating.
+        end = 140
+        if len(text) > end:
+            for match in CVE_PATTERN.finditer(text):
+                if match.start() >= end:
+                    break
+                if match.end() > end:
+                    end = match.end()
+                    break
+        title = text[:end] + ("…" if len(text) > end else "")
     added = 0
     summary = make_summary(title, body)
     results = analyse_article(title, body)
@@ -906,23 +974,25 @@ def check_feeds(state, feeds, run_id):
 
     for feed, items, err in results:
         name, kind = feed["name"], feed.get("type", "news")
-        if err is not None:
-            log(f"Could not read {name}: {type(err).__name__}: {err}")
+        if err is not None or not any(link for _, link, _ in items):
+            record_health(state, name, err or ValueError("No usable feed items"))
             continue
-        reached += 1
         first_read = name not in feeds_read
         feeds_read.add(name)
         new_matches = 0
-        try:
-            for title, link, body in items:
-                if not link or link in seen:
-                    continue
+        failure = None
+        for title, link, body in items:
+            if not link or link in seen:
+                continue
+            try:
+                if not first_read:
+                    new_matches += record_item(state, name, kind, title, link, body, run_id)
                 seen[link] = today
-                if first_read:
-                    continue  # remember the backlog, don't report it
-                new_matches += record_item(state, name, kind, title, link, body, run_id)
-        except Exception as err:  # a strange item shouldn't stop the other feeds
-            log(f"Error while processing {name}: {type(err).__name__}: {err}")
+            except Exception as err:
+                failure = err  # leave the failed item eligible for retry
+        record_health(state, name, failure)
+        if failure is None:
+            reached += 1
         note = " (first read: saved without alerts)" if first_read else ""
         log(f"{name}: {len(items)} items, {new_matches} new CVE matches{note}")
 
@@ -948,28 +1018,25 @@ def check_bluesky(state, config, run_id):
     password = os.environ.get("BLUESKY_APP_PASSWORD", "").strip()
     settings = config.get("bluesky", {})
     if not (handle and password and settings.get("queries")):
-        return 0
+        return None
     last = parse_time(state.get("bluesky_last"))
     if last and now_utc() - last < timedelta(minutes=settings.get("every_minutes", 15) - 1):
-        return 0  # logins are rate-limited, so Bluesky is searched less often
-    try:
-        session = json.loads(fetch(
-            "https://bsky.social/xrpc/com.atproto.server.createSession",
-            data=json.dumps({"identifier": handle, "password": password}).encode(),
-            headers={"Content-Type": "application/json"}))
-        auth = {"Authorization": f"Bearer {session['accessJwt']}"}
-    except Exception as err:
-        log(f"Bluesky login failed: {err}")
-        return 0
+        return None  # logins are rate-limited, so Bluesky is searched less often
+    session = json.loads(fetch(
+        "https://bsky.social/xrpc/com.atproto.server.createSession",
+        data=json.dumps({"identifier": handle, "password": password}).encode(),
+        headers={"Content-Type": "application/json"}))
+    auth = {"Authorization": f"Bearer {session['accessJwt']}"}
     state["bluesky_last"] = now_utc().isoformat(timespec="seconds")
     added = 0
+    failure = None
     for query in settings["queries"]:
         url = ("https://bsky.social/xrpc/app.bsky.feed.searchPosts?sort=latest&limit="
                f"{settings.get('limit', 25)}&q=" + urllib.parse.quote(query))
         try:
-            posts = json.loads(fetch(url, headers=auth)).get("posts", [])
+            posts = json.loads(fetch(url, headers=auth))["posts"]
         except Exception as err:
-            log(f"Bluesky search '{query}' failed: {err}")
+            failure = err
             continue
         for post in posts:
             rkey = post.get("uri", "").rsplit("/", 1)[-1]
@@ -978,6 +1045,8 @@ def check_bluesky(state, config, run_id):
             if remember_post(state, link, "Bluesky"):
                 added += record_item(state, f"Bluesky @{who}", "social", "",
                                      link, post.get("record", {}).get("text", ""), run_id)
+    if failure is not None:
+        raise failure
     if "Bluesky" not in state["feeds_read"]:
         state["feeds_read"].append("Bluesky")
         log("Bluesky: first read, saved posts without alerts")
@@ -989,7 +1058,7 @@ def check_x(state, config, run_id):
     token = os.environ.get("X_BEARER_TOKEN", "").strip()
     settings = config.get("x", {})
     if not (token and settings.get("query")):
-        return 0
+        return None
     today = now_utc().date().isoformat()
     usage = state.get("x_reads", {})
     if usage.get("date") != today:
@@ -998,20 +1067,15 @@ def check_x(state, config, run_id):
     want = min(settings.get("max_per_run", 20), remaining)
     if want < 10:  # X requires at least 10 results per request
         log("X: daily read budget used up, skipping until tomorrow (UTC)")
-        return 0
+        return None
     params = {"query": settings["query"], "max_results": str(min(want, 100)),
               "tweet.fields": "created_at", "expansions": "author_id", "user.fields": "username"}
     if state.get("x_since_id"):
         params["since_id"] = state["x_since_id"]
     url = "https://api.x.com/2/tweets/search/recent?" + urllib.parse.urlencode(params)
-    try:
-        data = json.loads(fetch(url, headers={"Authorization": f"Bearer {token}"}))
-    except urllib.error.HTTPError as err:
-        log(f"X search failed ({err.code}): {err.read().decode(errors='replace')[:300]}")
-        return 0
-    except Exception as err:
-        log(f"X search failed: {err}")
-        return 0
+    data = json.loads(fetch(url, headers={"Authorization": f"Bearer {token}"}))
+    if data.get("errors") and "data" not in data:
+        raise ValueError("X did not return search results")
     tweets = data.get("data", [])
     users = {u["id"]: u.get("username", "") for u in data.get("includes", {}).get("users", [])}
     usage["count"] += len(tweets)
@@ -1045,8 +1109,8 @@ def github_api(path, token):
 
 def check_github(state, config, run_id):
     settings = config.get("github", {})
-    if not settings:
-        return 0
+    if not any(settings.get(k) for k in ("advisory_severities", "poc_queries", "commit_repos")):
+        return None
     token = os.environ.get("GITHUB_TOKEN", "").strip()
     added = 0
 
@@ -1093,12 +1157,13 @@ def check_github(state, config, run_id):
         seen_first(item["name"])
 
     # 3) GitHub's reviewed advisory database (open-source packages)
+    failure = None
     for severity in settings.get("advisory_severities", []):
         try:
             advisories = github_api(f"/advisories?type=reviewed&severity={severity}"
                                     "&sort=published&direction=desc&per_page=50", token)
         except Exception as err:
-            log(f"GitHub advisories ({severity}) failed: {err}")
+            failure = err
             continue
         for a in advisories:
             if not a.get("cve_id"):
@@ -1107,10 +1172,12 @@ def check_github(state, config, run_id):
             if remember_post(state, a["html_url"], "GitHub Advisory Database"):
                 added += record_item(state, "GitHub Advisory Database", "vendor",
                                      a.get("summary", a["cve_id"]), a["html_url"], body, run_id)
+    if failure is not None:
+        raise failure
     if settings.get("advisory_severities"):
         seen_first("GitHub Advisory Database")
     log(f"GitHub: {added} new CVE matches")
-    return added
+    return added if settings.get("advisory_severities") else None
 
 
 # ---------------------------------------------------------------------------
@@ -1134,7 +1201,7 @@ def write_dashboard(state, kev, sources_watched):
             "title": f.get("title", "")[:200], "link": f.get("link"), "source": f.get("source"),
             "source_type": f.get("source_type"), "malware": f.get("malware", [])[:5],
             "cvss": f.get("cvss"), "epss": f.get("epss"),
-            "in_kev": bool(f.get("cve") and f["cve"] in kev),
+            "in_kev": None if not kev and f.get("cve") else f.get("cve") in kev,
             "confidence": confidence(f, kev),
             "mtypes": f.get("mtypes", []),
         })
@@ -1159,6 +1226,7 @@ def write_dashboard(state, kev, sources_watched):
 
     feed = {
         "generated": now_utc().isoformat(timespec="seconds"),
+        "source_health": state.get("source_health", {}),
         "sources_watched": sources_watched,
         "totals": {
             "new_cves": len({f["cve"] for f in recent if f.get("cve")}),
@@ -1221,7 +1289,6 @@ def nvd_lookup(state, cve, api_key):
         NVD_LIMIT["fails"] += 1
         log(f"NVD lookup failed for {cve}: {err}")
         return cached or {}
-    cache.pop(cve, None)  # re-insert so recently used entries are the last to be trimmed
     cache[cve] = info
     if time.monotonic() < NVD_LIMIT["until"]:
         time.sleep(0.7 if api_key else 6.5)  # NVD allows 5 requests per 30 s without a key
@@ -1271,9 +1338,9 @@ def score_line(cve, info, epss, kev):
     if info.get("cvss") is not None:
         bits.append(f"CVSS {info['cvss']} ({severity_of(info['cvss'], info.get('severity'))})")
     else:
-        bits.append("CVSS not published yet")
+        bits.append("CVSS unavailable")
     bits.append(f"EPSS {epss[cve] * 100:.1f}%" if cve in epss else "EPSS n/a")
-    bits.append("in KEV ✅" if cve in kev else "not in KEV")
+    bits.append("KEV unavailable" if not kev else "in KEV ✅" if cve in kev else "not in KEV")
     return " · ".join(bits)
 
 
@@ -1291,6 +1358,7 @@ class AlertPolicy:
         self.minimum = config.get("grouping", {}).get("min_alerts_per_vendor", 0)
         self.news = config.get("malware_news", {}).get("alerts", False)
         alerts = config.get("alerts", {})
+        self.digest_social_sources = {s.strip().casefold() for s in alerts.get("digest_social_sources", [])}
         self.mode = alerts.get("new_cve_instant", "all")
         self.cutoff = alerts.get("critical_cvss", 9.0)
         if self.mode not in {"all", "none", "watchlist_critical"}:
@@ -1312,6 +1380,10 @@ class AlertPolicy:
                     vendor = matches[0] if len(matches) == 1 else None
                     break
         return watch, vendor
+
+    def defer_social(self, finding):
+        return (finding["kind"] == "exploited" and finding.get("source_type") == "social"
+                and finding.get("source", "").casefold() in self.digest_social_sources)
 
     def allow_plain(self, watch, score):
         return self.mode == "all" or (self.mode == "watchlist_critical" and bool(watch)
@@ -1371,7 +1443,8 @@ def instant_alerts(state, kev, run_id, api_key="", *, policy):
 
     def priority(f):
         rating = confidence(f, kev)
-        return KIND_RANK[f["kind"]], rating["score"] if rating else 0
+        # Prefer an immediate source over a digest-only post for the same claim.
+        return KIND_RANK[f["kind"]], not policy.defer_social(f), rating["score"] if rating else 0
 
     chosen = {c: max(items, key=priority) for c, items in candidates.items()}
     selected = [c for c, f in chosen.items() if KIND_RANK[f["kind"]] > best.get(c, -1)]
@@ -1395,7 +1468,11 @@ def instant_alerts(state, kev, run_id, api_key="", *, policy):
     messages, plain, vendors, watches = [], [], {}, {}
     for c in selected:
         f = chosen[c]
-        watch, vendor = policy.identify(candidates[c], info.get(c, {}), kev.get(c, {}))
+        evidence = info.get(c) or state.get("nvd_cache", {}).get(c, {})
+        watch, vendor = policy.identify(candidates[c], evidence, kev.get(c, {}))
+        # Leave the claim unacknowledged so a later independent report can still alert.
+        if policy.defer_social(f) and not watch and c not in kev and c not in state.get("kev", []):
+            continue
         watches[c] = watch
         if f["kind"] == "cve":
             if policy.allow_plain(watch, info.get(c, {}).get("cvss")):
@@ -1510,7 +1587,8 @@ def render_detailed(group, top, kev, info, epss):
     if terms:
         lines.append(f"🔍 <b>Keywords:</b> {esc(', '.join(terms[:8]))}")
     in_kev = [c for c in cves if c in kev]
-    lines.append("🛡 <b>CISA KEV:</b> " + (", ".join(in_kev) + " listed" if in_kev else "not listed yet"))
+    status = ", ".join(in_kev) + " listed" if in_kev else "not listed yet" if kev else "unavailable"
+    lines.append("🛡 <b>CISA KEV:</b> " + status)
     lines.append(f"📰 <b>Source:</b> {esc(first['source'])}")
     lines.append(f"🕒 <b>Found:</b> {found_time(first)}")
     return {"text": "\n".join(lines), "buttons": article_buttons(first["link"], cves, kev, first["source_type"])}
@@ -1589,12 +1667,18 @@ def render_malware_news(f):
 
 def build_digest(state, kev, since, api_key, *, policy):
     """Group the last day's findings by CVE and write the digest messages."""
+    down = sorted(name for name, row in state.get("source_health", {}).items() if row["failures"] >= 3)
+    warning = ""
+    if down:
+        names = ", ".join(esc(name) for name in down[:8])
+        more = f" and {len(down) - 8} more" if len(down) > 8 else ""
+        warning = f"\n⚠️ <b>Coverage reduced</b> · 3+ consecutive checks failed for {names}{more}."
     recent = [f for f in state.get("findings", []) if (parse_time(f["time"]) or since) >= since]
     news_only = [f for f in recent if policy.news and f["kind"] == "malware_news"]
     recent = [f for f in recent if f["kind"] != "malware_news"]
     if not recent and not news_only:
         return [f"📋 <b>Daily threat digest · {now_utc().astimezone(IST):%d %b %Y}</b>\n"
-                "Nothing new in the last 24 hours across all sources."]
+                "No new findings in the last 24 hours." + warning]
 
     by_cve = {}
     evidence = defaultdict(list)
@@ -1644,7 +1728,7 @@ def build_digest(state, kev, since, api_key, *, policy):
             bits.append(f"CVSS {nvd['cvss']}")
         if cve in epss:
             bits.append(f"EPSS {epss[cve] * 100:.1f}%")
-        bits.append("in KEV" if c["in_kev"] else "not in KEV")
+        bits.append("KEV unavailable" if not kev else "in KEV" if c["in_kev"] else "not in KEV")
         if c["ransomware"]:
             bits.append("ransomware use")
         if "poc" in c["kinds"]:
@@ -1685,7 +1769,7 @@ def build_digest(state, kev, since, api_key, *, policy):
     header = (f"📋 <b>Daily threat digest · {now_utc().astimezone(IST):%d %b %Y}</b>\n"
               f"{len(by_cve)} CVEs and {len(news_only)} malware stories from {sources_count} sources "
               "in the last 24 hours. Most urgent first.")
-    pieces = [header]
+    pieces = [header + warning]
     for title, items in sections:
         if items:
             pieces.append(f"\n<b>{title} ({len(items)})</b>")
@@ -1847,22 +1931,31 @@ def main():
 
     started = time.monotonic()
 
-    def safely(name, fn, *args, default=None):
-        """Run one source; if it fails for any reason, log it and carry on with the rest."""
-        try:
-            return fn(*args)
-        except Exception as err:
-            log(f"{name} failed: {type(err).__name__}: {err}")
-            return default
-
-    kev = safely("KEV check", check_kev, state, config["kev_url"], run_id, default={}) or {}
-    reached = safely("Feeds", check_feeds, state, config["feeds"], run_id, default=0) or 0
+    feeds = config["feeds"]
+    active = {f["name"] for f in feeds} | {"CISA KEV"}
+    if (config.get("bluesky", {}).get("queries") and os.getenv("BLUESKY_HANDLE", "").strip()
+            and os.getenv("BLUESKY_APP_PASSWORD", "").strip()):
+        active.add("Bluesky")
+    if config.get("x", {}).get("query") and os.getenv("X_BEARER_TOKEN", "").strip():
+        active.add("X")
+    if config.get("github", {}).get("advisory_severities"):
+        active.add("GitHub Advisory Database")
+    state["source_health"] = {k: v for k, v in state.get("source_health", {}).items() if k in active}
+    state.setdefault("feeds_read", [])
+    kev = run_source(state, "CISA KEV", check_kev, config["kev_url"], run_id) or {}
+    try:
+        reached = check_feeds(state, feeds, run_id)
+    except Exception as err:
+        reached = 0
+        for feed in feeds:
+            record_health(state, feed["name"], err)
     if time.monotonic() - started < SOCIAL_CUTOFF_MINUTES * 60:
-        safely("Bluesky", check_bluesky, state, config, run_id)
-        safely("X", check_x, state, config, run_id)
-        safely("GitHub", check_github, state, config, run_id)
+        run_source(state, "Bluesky", check_bluesky, config, run_id)
+        run_source(state, "X", check_x, config, run_id)
+        run_source(state, "GitHub Advisory Database", check_github, config, run_id)
     else:
         log("This run is already slow: skipping Bluesky, X and GitHub until the next run")
+    report_health(state, reached, len(feeds))
 
     nvd_budget(NVD_BUDGET_ALERTS)
     messages = instant_alerts(state, kev, run_id, nvd_key, policy=policy)
@@ -1936,11 +2029,8 @@ def main():
     if failed:
         log(f"{len(failed)} message(s) could not be delivered; they will be retried next run")
 
-    sources_watched = (1 + len(config["feeds"]) + len(config.get("github", {}).get("commit_repos", []))
-                       + (1 if config.get("github", {}).get("poc_queries") else 0)
-                       + (1 if config.get("github", {}).get("advisory_severities") else 0)
-                       + (1 if os.environ.get("BLUESKY_HANDLE") else 0)
-                       + (1 if os.environ.get("X_BEARER_TOKEN") else 0))
+    sources_watched = (len(active) + len(config.get("github", {}).get("commit_repos", []))
+                       + (1 if config.get("github", {}).get("poc_queries") else 0))
     try:
         write_dashboard(state, kev, sources_watched)
     except Exception as err:  # the dashboard is a nice-to-have; never let it stop alerts

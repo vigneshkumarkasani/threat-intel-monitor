@@ -20,6 +20,35 @@ def finding(n=1, kind="cve", title="Example update", **extra):
                 malware=[], terms=[], **extra)
 
 
+class SocialPreviewTests(unittest.TestCase):
+    def test_preview_keeps_the_entire_cve_across_the_cutoff(self):
+        cve = "CVE-2099-1234567"
+        for visible in (4, 5, 6):
+            with self.subTest(visible=visible):
+                # The first 140 characters would end with a shorter, valid-looking ID.
+                prefix = "CVE-2099-" + "1234567"[:visible]
+                lead = "Exploited in the wild ".ljust(139 - len(prefix), "x") + " "
+                body = lead + cve + " patch available"
+                self.assertTrue(body[:140].endswith(prefix))
+                state = {"findings": []}
+                m.record_item(state, "Example", "social", "", "https://example.org/post", body, "test")
+                self.assertEqual([f["cve"] for f in state["findings"]], [cve])
+                item = state["findings"][0]
+                self.assertEqual(item["title"], lead + cve + "…")
+                self.assertEqual(item["summary"], "patch available")
+
+    def test_preview_does_not_hide_a_real_shorter_id(self):
+        first = "CVE-2099-1234"
+        second = "CVE-2099-123456"
+        lead = f"{first} and "
+        tail = " exploited in the wild " + first
+        body = lead + "x" * (140 - len(lead) - len(tail)) + tail + "56"
+        state = {"findings": []}
+        m.record_item(state, "Example", "social", "", "https://example.org/post", body, "test")
+        self.assertEqual({f["cve"] for f in state["findings"]}, {first, second})
+        self.assertEqual(state["findings"][0]["title"], body)
+
+
 class AlertTests(unittest.TestCase):
     def setUp(self):
         self.config = json.loads(m.SOURCES_FILE.read_text(encoding="utf-8"))
@@ -135,6 +164,49 @@ class AlertTests(unittest.TestCase):
         self.assertIn("High 80/100", msg["text"])
         self.assertNotIn("CONFIRMS", msg["text"])
         self.assertEqual(self.digest().count("High 80/100"), 1)
+
+    def test_selective_social_digest_allows_later_corroboration(self):
+        post = dict(finding(kind="exploited", direct=True), source_type="social",
+                    source="Bluesky @ExploitPulse.bsky.social")
+        self.config["alerts"]["digest_social_sources"] = [post["source"].lower()]
+        self.assertEqual(self.plan(post), [])
+        self.assertFalse(self.state["alerted"])
+        self.assertIn(post["cve"], self.digest())
+        with tempfile.TemporaryDirectory() as folder, patch.object(m, "HERE", Path(folder)):
+            m.write_dashboard(self.state, {}, 1)
+            feed = json.loads((Path(folder) / "feed.json").read_text(encoding="utf-8"))
+            self.assertEqual(feed["items"][0]["source"], post["source"])
+        # A plain mention cannot confirm an exploitation claim.
+        self.assertEqual(self.plan(post, finding()), [])
+        advisory = dict(finding(kind="exploited", title="Vendor report"), source_type="vendor")
+        for items in ((post, advisory), (dict(post, run="previous"), advisory)):
+            msg, = self.plan(*items)
+            self.assertIn("Vendor report", msg["text"])
+        # Even a lower-scoring second source should release the alert.
+        other = dict(post, source="Mastodon #cve", title="Other post", direct=False)
+        msg, = self.plan(post, other)
+        self.assertIn("Other post", msg["text"])
+        self.assertEqual(self.plan(other)[0]["kind"], "exploited")
+        self.config["alerts"]["digest_social_sources"] = []
+        self.assertEqual(self.plan(post)[0]["kind"], "exploited")
+
+    def test_social_filter_preserves_urgent_alerts(self):
+        self.config["alerts"]["digest_social_sources"] = ["Example"]
+        post = dict(finding(kind="exploited"), source_type="social")
+        self.assertEqual(self.plan(post), [])
+        self.assertTrue(self.plan(finding(kind="exploited")))
+        self.assertTrue(self.plan(dict(post, source="Example2")))
+        self.assertTrue(self.plan(dict(post, kind="malware")))
+        self.assertTrue(self.plan(dict(post, title="Cisco alert")))
+        self.scores[post["cve"]] = {"description": "PAN-OS update"}
+        self.assertTrue(self.plan(post))
+        self.scores.clear()
+        self.kev[post["cve"]] = {}
+        self.assertTrue(self.plan(post))
+        self.assertEqual(self.plan(post, finding(kind="kev"))[0]["kind"], "kev")
+        self.kev.clear()
+        self.state["kev"] = [post["cve"]]
+        self.assertTrue(self.plan(post))
 
     def test_large_batch_keeps_all_keys_and_splits_cards(self):
         self.config["alerts"]["new_cve_instant"] = "all"
@@ -253,6 +325,152 @@ class AlertTests(unittest.TestCase):
             self.assertNotIn("example-chat", m.STATE_FILE.read_text(encoding="utf8"))
             self.assertEqual([c.args[0].full_url.split("/")[-1] for c in self.http.call_args_list],
                              ["sendMessage", "editMessageText", "editMessageText"])
+
+
+class SourceHealthTests(unittest.TestCase):
+    def setUp(self):
+        self.state = {"findings": [], "feeds_read": []}
+        self.feed = {"name": "Example", "url": "https://example.org"}
+        self.state_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.state_dir.cleanup)
+        self.folder = Path(self.state_dir.name)
+        for p in (patch.object(m, "HERE", self.folder),
+                  patch.object(m, "STATE_FILE", self.folder / "seen.json"),
+                  patch.dict(os.environ, {}, clear=True),
+                  patch.object(m.urllib.request, "urlopen", side_effect=AssertionError("network"))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def read(self, items, error=None):
+        with patch.object(m, "_download_feed", return_value=(self.feed, items, error)):
+            return m.check_feeds(self.state, [self.feed], "run")
+
+    def test_empty_feed_does_not_establish_baseline(self):
+        self.assertEqual(self.read([]), 0)
+        self.assertEqual(self.read([("CVE-2099-1234", "", "")]), 0)
+        self.assertNotIn("Example", self.state["feeds_read"])
+        self.assertEqual(self.read([("CVE-2099-1234", "https://example.org/1", "")]), 1)
+        self.assertEqual(self.state["findings"], [])
+        self.assertEqual(self.state["source_health"]["Example"]["failures"], 0)
+
+    def test_failed_item_retried_without_blocking_the_next(self):
+        self.state["feeds_read"].append("Example")
+        items = [("CVE-2099-1001", "first", ""), ("CVE-2099-1002", "second", "")]
+        with patch.object(m, "record_item", side_effect=[ValueError(), 0]) as record:
+            self.assertEqual(self.read(items), 0)
+            self.assertEqual(record.call_count, 2)
+        self.assertEqual(list(self.state["articles"]), ["second"])
+        self.assertEqual(self.read(items), 1)
+        self.assertEqual([f["cve"] for f in self.state["findings"]], ["CVE-2099-1001"])
+
+    def test_outage_persists_warns_and_clears_on_recovery(self):
+        items = [("Example", "example.org", "")]
+        policy = m.AlertPolicy({})
+        since = m.now_utc() - timedelta(hours=1)
+        self.assertEqual(self.read(items), 1)
+        last = self.state["source_health"]["Example"]["last_success"]
+        error = HTTPError("https://example.org/private", 503, "PRIVATE", {}, None)
+        for n in (1, 2, 3):
+            self.assertEqual(self.read(None, error), 0)
+            m.save_state(self.state)
+            self.state = m.load_state()
+            row = self.state["source_health"]["Example"]
+            self.assertEqual((row["last_success"], row["failures"], row["error"]), (last, n, "HTTP 503"))
+            digest = m.build_digest(self.state, {}, since, "", policy=policy)
+            self.assertEqual("Coverage reduced" in digest[0], n >= 3)
+        self.state["findings"] = [finding()]
+        with patch.object(m, "epss_lookup", return_value={}), patch.object(m, "nvd_lookup", return_value={}):
+            self.assertIn("Coverage reduced", m.build_digest(self.state, {}, since, "", policy=policy)[0])
+        m.write_dashboard(self.state, {}, 1)
+        data = json.loads((self.folder / "feed.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["source_health"], self.state["source_health"])
+        self.assertNotIn("PRIVATE", json.dumps(data))
+        self.assertIsNone(data["items"][0]["in_kev"])
+        summary = self.folder / "summary.md"
+        with patch.dict(os.environ, GITHUB_ACTIONS="true", GITHUB_STEP_SUMMARY=str(summary)), \
+                patch("sys.stdout", new_callable=io.StringIO) as out:
+            m.report_health(self.state, 0, 1)
+            self.assertIn("::warning", out.getvalue())
+            self.assertIn("Example (HTTP 503)", summary.read_text(encoding="utf-8"))
+        self.assertEqual(self.read(items), 1)
+        self.assertIsNone(row["error"])
+        self.assertEqual(row["failures"], 0)
+
+    def test_empty_kev_does_not_reset_or_seed_memory(self):
+        with patch.object(m, "fetch", return_value=b'{"vulnerabilities":[]}'):
+            result = m.run_source(self.state, "CISA KEV", m.check_kev, "example.org", "run")
+        self.assertIsNone(result)
+        self.assertNotIn("kev", self.state)
+        self.assertEqual(self.state["source_health"]["CISA KEV"]["failures"], 1)
+        self.assertIn("KEV unavailable", m.score_line("CVE-2099-1001", {}, {}, {}))
+
+    def test_partial_outage_still_publishes_and_recovers_across_runs(self):
+        sources = self.folder / "sources.json"
+        config = {"feeds": [self.feed, {"name": "Second", "url": "https://second.example.org"}],
+                  "kev_url": "https://kev.example.org", "github": {"advisory_severities":["high"]}}
+        sources.write_text(json.dumps(config), encoding="utf-8")
+        broken = True
+
+        def fetch(url, **unused):
+            if url == config["kev_url"]:
+                return b'{"vulnerabilities":[{"cveID":"CVE-2099-1234"}]}'
+            if url.startswith("https://api.github.com/"):
+                return b"[]"
+            if broken and url == self.feed["url"]:
+                raise TimeoutError("private details")
+            return b"<rss><channel><item><link>https://example.org/1</link></item></channel></rss>"
+
+        with patch.object(m, "SOURCES_FILE", sources), patch.object(m, "fetch", side_effect=fetch):
+            for broken in (True, True, False):
+                m.main()
+                data = json.loads((self.folder / "feed.json").read_text(encoding="utf-8"))
+                health = data["source_health"]
+                self.assertEqual(data["sources_watched"], 4)
+                self.assertEqual(set(health), {"CISA KEV", "GitHub Advisory Database", "Example", "Second"})
+                self.assertEqual(health["Second"]["failures"], 0)
+                self.assertEqual(health["Example"]["error"], "TimeoutError" if broken else None)
+                self.assertEqual(health, m.load_state()["source_health"])
+                self.assertNotIn("private details", json.dumps(data))
+            config["feeds"].pop()
+            sources.write_text(json.dumps(config), encoding="utf-8")
+            m.main()
+            self.assertNotIn("Second", m.load_state()["source_health"])
+
+    def test_partial_queries_count_once_and_skips_do_not_reset(self):
+        cfg = {"github": {"advisory_severities": ["critical", "high"]}, "bluesky": {"queries": ["a", "b"]}}
+        with patch.object(m, "github_api", side_effect=[TimeoutError(), []]):
+            m.run_source(self.state, "GitHub", m.check_github, cfg, "run")
+        self.assertEqual(self.state["source_health"]["GitHub"]["failures"], 1)
+        with patch.dict(os.environ, BLUESKY_HANDLE="example", BLUESKY_APP_PASSWORD="fake"), \
+                patch.object(m, "fetch", side_effect=[b'{"accessJwt":"fake"}', TimeoutError(), b'{"posts":[]}']) as fetch:
+            for _ in range(2):
+                m.run_source(self.state, "Bluesky", m.check_bluesky, cfg, "run")
+            self.assertEqual(fetch.call_count, 3)
+        self.assertEqual(self.state["source_health"]["Bluesky"]["failures"], 1)
+        m.run_source(self.state, "X", m.check_x, cfg, "run")
+        self.assertNotIn("X", self.state["source_health"])
+        m.run_source(self.state, "Bluesky", lambda state: 0)
+        self.assertEqual(self.state["source_health"]["Bluesky"]["failures"], 0)
+
+
+class CacheTests(unittest.TestCase):
+    def test_recent_nvd_result_survives_sorted_state_reload(self):
+        now = m.now_utc()
+        fresh = "CVE-2098-1000"
+        oldest = "CVE-2099-9000"
+        cache = {f"CVE-2099-{n}": {"time": (now - timedelta(days=4)).isoformat()}
+                 for n in range(1000, 1498)}
+        cache[oldest] = {"time": (now - timedelta(days=8)).isoformat()}
+        cache[fresh] = {"time": now.isoformat()}
+        with tempfile.TemporaryDirectory() as folder, patch.object(m, "STATE_FILE", Path(folder) / "seen.json"):
+            m.save_state({"nvd_cache": cache})
+            state = m.load_state()
+            state["nvd_cache"]["CVE-2099-9001"] = {"time": now.isoformat()}
+            m.save_state(state)
+            kept = m.load_state()["nvd_cache"]
+        self.assertEqual(len(kept), 500)
+        self.assertIn(fresh, kept)
+        self.assertNotIn(oldest, kept)
 
 
 if __name__ == "__main__":
