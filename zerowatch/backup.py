@@ -57,16 +57,25 @@ def due(options, now):
 
 def main():
     options = candidates()
-    refresh = due(options,time.time()) or os.getenv("FORCE")=="true"
+    now = time.time()
+    refresh = due(options,now) or os.getenv("FORCE")=="true"
+    # Keep a single subscribable mirror URL fresh even when the primary is healthy.
+    copy = bool(not refresh and options and options[0][1]==SITE and now-options[0][0]<900
+                and all(t<options[0][0] for t,base in options if base==MIRROR))
     print("Latest core check",datetime.fromtimestamp(options[0][0], timezone.utc) if options else "unavailable")
-    print("Rebuild mirror", refresh)
+    print("Refresh sources", refresh, "Copy latest primary", copy)
     with open(os.environ["GITHUB_OUTPUT"],"a") as out:
-        print("refresh="+str(refresh).lower(),file=out)
-    if refresh:
+        print("refresh="+str(refresh or copy).lower(),file=out)
+        print("copy="+str(copy).lower(),file=out)
+    if refresh or copy:
         try:
             data = newest(options)
+            if copy and stamp(data)<options[0][0]:
+                raise ValueError("Primary data and manifest are not in sync yet")
             Path("previous.json").write_text(json.dumps(data),encoding="utf-8")
         except RuntimeError:
+            if copy:
+                raise
             print("Using the pinned public seed data")
 
 

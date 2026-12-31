@@ -46,18 +46,21 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: vigneshkumarkasani/ZeroWatch
-          ref: 7e8a4a4234a648ab4eaf65d438f47fd5818506d8
+          ref: b1535cb7b4700a3da867b1857d45edb0e4fc2e1d
           path: tracker
           persist-credentials: false
       - name: Check feeds and build data only
         if: steps.check.outputs.refresh == 'true'
         working-directory: tracker
         env:
+          COPY_ONLY: ${{ steps.check.outputs.copy }}
           ZEROWATCH_GITHUB_TOKEN: ${{ github.token }}
         run: |
           if [ -s ../previous.json ]; then cp ../previous.json data/feeds.json; fi
           python3 -m unittest
-          python3 tracker.py --sync || test -s ZeroWatch.html
+          if [ "$COPY_ONLY" != true ]; then
+            python3 tracker.py --sync || test -s ZeroWatch.html
+          fi
           python3 catalog.py
           cp data/feeds.json _site/feeds.json
           python3 - <<'PY'

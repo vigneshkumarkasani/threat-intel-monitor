@@ -249,7 +249,9 @@ def cycle(data,seen,state,send,persist,now,terms,wait=time.sleep):
         persist()
     if len(kev)<len(state["kev"])*.9:
         raise ValueError("Unexpected drop in KEV coverage")
-    if data['generated']<=state.get('generation','') and (now.hour<9 or today<=state['digest']):
+    if data["generated"] < state.get("generation",""):
+        raise ValueError("Refusing to move notification state backwards")
+    if data["generated"]==state.get("generation","") and (now.hour<9 or today<=state["digest"]):
         return 0
     old_kev,old_known=set(state['kev']),set(state['ransom'])
     additions=kev.keys()-old_kev
