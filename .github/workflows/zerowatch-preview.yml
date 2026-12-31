@@ -23,8 +23,8 @@ jobs:
       - name: Send one labeled preview without loading the delivery ledger
         working-directory: zerowatch
         env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.ZEROWATCH_BOT_TOKEN || secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.ZEROWATCH_BOT_TOKEN && secrets.ZEROWATCH_CHAT_ID || secrets.TELEGRAM_CHAT_ID }}
         run: |
           python3 -B - <<'PY'
           import notify

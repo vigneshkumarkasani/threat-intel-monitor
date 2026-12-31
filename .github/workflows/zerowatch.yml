@@ -1,6 +1,10 @@
 name: ZeroWatch Telegram alerts
 
 on:
+  workflow_run:
+    workflows: ["ZeroWatch backup"]
+    types: [completed]
+    branches: [main]
   schedule:
     - cron: '24,54 * * * *'
   workflow_dispatch:
@@ -19,7 +23,7 @@ concurrency:
 
 jobs:
   notify:
-    if: github.repository == 'vigneshkumarkasani/threat-intel-monitor' && github.ref == 'refs/heads/main'
+    if: github.repository == 'vigneshkumarkasani/threat-intel-monitor' && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -39,6 +43,7 @@ jobs:
           path: delivery-state
       - name: Notify the configured chat about new listings and patches
         env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ZEROWATCH_WATCHLIST: ${{ secrets.ZEROWATCH_WATCHLIST }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.ZEROWATCH_BOT_TOKEN || secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.ZEROWATCH_BOT_TOKEN && secrets.ZEROWATCH_CHAT_ID || secrets.TELEGRAM_CHAT_ID }}
         run: python3 -I zerowatch/notify.py delivery-state/delivered.json
