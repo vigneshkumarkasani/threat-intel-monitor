@@ -1,0 +1,86 @@
+name: ZeroWatch backup
+on:
+  workflow_run:
+    workflows: ["Threat Intel Monitor"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      refresh:
+        description: Refresh the backup now
+        type: boolean
+        default: true
+  push:
+    branches: [main]
+    paths: ['.github/workflows/zerowatch-backup.yml', 'zerowatch/backup.py']
+
+permissions:
+  contents: read
+concurrency:
+  group: zerowatch-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    if: >-
+      github.repository == 'vigneshkumarkasani/threat-intel-monitor' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.head_repository.full_name == github.repository &&
+        (github.event.workflow_run.event == 'workflow_dispatch' || github.event.workflow_run.event == 'schedule')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: zerowatch
+      - id: check
+        env:
+          FORCE: ${{ inputs.refresh }}
+        run: python3 -I zerowatch/backup.py
+      - name: Load reviewed public build code
+        if: steps.check.outputs.refresh == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: vigneshkumarkasani/ZeroWatch
+          ref: 7e8a4a4234a648ab4eaf65d438f47fd5818506d8
+          path: tracker
+          persist-credentials: false
+      - name: Check feeds and build data only
+        if: steps.check.outputs.refresh == 'true'
+        working-directory: tracker
+        env:
+          ZEROWATCH_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ -s ../previous.json ]; then cp ../previous.json data/feeds.json; fi
+          python3 -m unittest
+          python3 tracker.py --sync || test -s ZeroWatch.html
+          python3 catalog.py
+          cp data/feeds.json _site/feeds.json
+          python3 - <<'PY'
+          import json, time, datetime
+          data=json.load(open('_site/status.json'))
+          if data['errors'] or any(time.time()-datetime.datetime.fromisoformat(v).timestamp()>1200 for v in data['checked'].values()):
+              raise SystemExit("Core data did not refresh, keeping previous public mirror")
+          PY
+      - name: Publish only public JSON and RSS to the dedicated branch
+        if: steps.check.outputs.refresh == 'true'
+        working-directory: tracker/_site
+        env:
+          PUBLISH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q -b zerowatch-live
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          if git ls-remote --exit-code origin refs/heads/zerowatch-live >/dev/null; then
+            git fetch -q --depth=1 origin zerowatch-live
+            git reset --soft FETCH_HEAD
+          fi
+          git add -- feeds.json status.json api/v1/cves.json rss.xml
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm 'Publish ZeroWatch backup data'
+          auth=$(printf 'x-access-token:%s' "$PUBLISH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $auth" push -q origin HEAD:refs/heads/zerowatch-live
+
