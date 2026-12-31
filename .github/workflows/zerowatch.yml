@@ -1,0 +1,44 @@
+name: ZeroWatch Telegram alerts
+
+on:
+  schedule:
+    - cron: '24,54 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'zerowatch/**'
+      - '.github/workflows/zerowatch.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zerowatch-telegram
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    if: github.repository == 'vigneshkumarkasani/threat-intel-monitor' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - name: Check out independent notification code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: zerowatch
+      - name: Run offline alert tests
+        run: python3 -I -m unittest discover -b -s zerowatch
+      - name: Load delivery ledger
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: zerowatch-state
+          path: delivery-state
+      - name: Notify the configured chat about new listings and patches
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python3 -I zerowatch/notify.py delivery-state/delivered.json
