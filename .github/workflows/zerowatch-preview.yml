@@ -1,0 +1,38 @@
+name: ZeroWatch Telegram preview
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    if: >-
+      github.repository == 'vigneshkumarkasani/threat-intel-monitor' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner &&
+      github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: zerowatch
+      - name: Send one labeled preview without loading the delivery ledger
+        working-directory: zerowatch
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python3 -B - <<'PY'
+          import notify
+
+          rows = notify.get_rows()
+          # Use the default ZeroWatch order, newest recorded patch date first.
+          key = max(sorted(rows), key=lambda k: rows[k]["patched"])
+          preview = "<b>TEST</b> · " + notify.message(key, rows[key], "new")
+          notify.Telegram().send(preview)
+          print(f"Telegram confirmed one test alert for {key}.")
+          PY
