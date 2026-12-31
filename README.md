@@ -160,7 +160,7 @@ Each branch holds a replacement snapshot. **In a public repository, both branche
 
 The Actions summary and warnings identify failed sources even when other feeds succeed. The daily digest flags sources with three or more consecutive failed checks. A successful check clears the warning. Skipped checks, such as a Bluesky search between polling intervals, leave the previous result in place.
 
-The dashboard's `source_health` object records the latest attempt for each checked RSS or Atom feed, CISA KEV, the GitHub Advisory Database and enabled social searches. Each entry includes `last_checked`, `last_success`, `failures` and `error`. Times are UTC. Errors contain only the failure type or HTTP status. A feed with no usable links counts as a failed check. If the KEV catalog is unavailable, items with a CVE have `in_kev: null` and Telegram shows “KEV unavailable”.
+The dashboard's `source_findings` object counts the last seven days of findings for every checked source, including zero for a source that works but is quiet. Its `source_health` object records the latest attempt for each checked RSS or Atom feed, CISA KEV, the GitHub Advisory Database and enabled social searches. Each entry includes `last_checked`, `last_success`, `failures` and `error`. Times are UTC. Errors contain only the failure type or HTTP status. A feed with no usable links counts as a failed check. If the KEV catalog is unavailable, items with a CVE have `in_kev: null` and Telegram shows “KEV unavailable”.
 
 ### Operating limits
 
