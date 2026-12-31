@@ -60,18 +60,30 @@ jobs:
           key: state-${{ github.run_id }}
           restore-keys: state-
 
+      - name: Enable encrypted command preferences
+        id: commands
+        env:
+          REMOTE: ""
+        run: |
+          if python3 -c 'import cryptography.fernet' || python3 -m pip install --disable-pip-version-check --only-binary=:all: --quiet 'cryptography==48.0.1'; then
+            echo "enabled=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Telegram command encryption unavailable. Regular alerts will still run."
+          fi
       - name: Run the monitor
         timeout-minutes: 11         # stop the script in time for its memory to be saved below
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_COMMANDS: ${{ steps.commands.outputs.enabled }}
+          TELEGRAM_ADMIN_ID: ${{ secrets.TELEGRAM_ADMIN_ID }}
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
           BLUESKY_HANDLE: ${{ secrets.BLUESKY_HANDLE }}
           BLUESKY_APP_PASSWORD: ${{ secrets.BLUESKY_APP_PASSWORD }}
           X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}   # provided by GitHub automatically, for its API
           FORCE_DIGEST: ${{ inputs.force_digest }}
-        run: python3 monitor.py      # the runner already has Python 3; the script needs nothing else
+        run: python3 monitor.py
 
       - name: Save the bot's memory
         # Runs even if the monitor failed or was cut short, so what it already sent is remembered.
@@ -100,11 +112,12 @@ jobs:
           [ -f feed.json ] || { echo "No dashboard data this run"; exit 0; }
           dir=$(mktemp -d)
           cp feed.json "$dir/"
+          python3 -c 'import json; print(json.load(open("feed.json",encoding="utf-8"))["weekly"])' > "$dir/weekly.md"
           cd "$dir"
           git init -q -b dashboard-data
           git config user.name "threat-intel-monitor[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add feed.json
+          git add feed.json weekly.md
           git commit -q -m "Dashboard data"
           # A single commit, replaced every run, so this branch never builds up history
           git push -q --force "$REMOTE" dashboard-data || echo "Dashboard data not published this run"

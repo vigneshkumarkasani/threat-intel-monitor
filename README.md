@@ -14,21 +14,65 @@ I built it around one question I ask during daily triage. **Which vulnerabilitie
 | **Daily digest** | Watchlist matches first, then other findings with source counts and links, due at 09:00 IST (03:30 UTC) |
 | **Dashboard feed** | Seven days of trends, leading sources and malware mentions, plus up to 150 recent items |
 
+## Review workspace
+
+[Open the monitor](https://vigneshkumarkasani.github.io/threat-intel-monitor/) · [Early warnings](https://vigneshkumarkasani.github.io/threat-intel-monitor/#warnings) · [Source leaderboard](https://vigneshkumarkasani.github.io/threat-intel-monitor/#sources) · [Campaign atlas](https://vigneshkumarkasani.github.io/threat-intel-monitor/#campaigns) · [Weekly briefing](https://vigneshkumarkasani.github.io/threat-intel-monitor/#weekly)
+
+- **Since review** starts with the last 12 hours. Select **Mark reviewed** to save the current feed timestamp on this browser. Choose 8 hours, one day or seven days to look back. The review list keeps up to 1,200 recent CVE and category combinations.
+- **Early warnings** separates exploitation reports without KEV confirmation, corroborated reports, KEV listings and unavailable catalog checks. Corroboration requires direct wording from two publishers with different link hosts and headlines. Syndicated reports can share an original source. Click a CVE to see times and links.
+- **Source leaderboard** ranks by distinct CVEs reported before their KEV listing day, breaking ties by median hours and availability. Expand a row for examples and the number of successful checks. Use the sorter to compare availability, distinct reports or repeat counts.
+- **Campaigns** connects 11 cited historical records to named groups, malware, sectors, reported regions and [MITRE ATT&CK](https://attack.mitre.org/) techniques with defensive checks. Filter, follow a named actor or open a source. Recent text matches are shown separately. A shared software name cannot establish attribution. Subject regions are approximate. Additional profiles and sources live in [campaigns.json](campaigns.json). Land outlines are derived from the public-domain [Natural Earth 1:110m map](https://github.com/nvkelso/natural-earth-vector/blob/master/geojson/ne_110m_land.geojson).
+- **My inventory** accepts one product per line, optionally with a version. For example, enter `npm:axios | 1.2.3` or `Chrome | 125`. Product matches are leads for review. Exact GitHub package names support simple numeric comparisons with comma-separated bounds from the [GitHub advisory API](https://docs.github.com/en/rest/security-advisories/global-advisories). Complex releases or missing ranges require verification. Missing matches do not establish safety. Inventory, follows and the review timestamp stay in local browser storage.
+- **Weekly report** updates on every run. Download [the current Markdown briefing](https://raw.githubusercontent.com/vigneshkumarkasani/threat-intel-monitor/dashboard-data/weekly.md) or use **Print / PDF**. The first run each Monday UTC retains a dated edition. The newest four editions remain available in the selector.
+
+### Interpreting the leaderboard
+
+The monitor retains up to 12,000 exploitation and KEV observations from the past 30 days. The first release starts with the previous seven days of findings. Check counts begin at deployment. Daily availability buckets include non-skipped checks. Repeat counts measure extra articles from a publisher for a CVE during the window. Social posts are grouped by their search feed.
+
+KEV gives a calendar date. Only claims observed on an earlier UTC date qualify for early credit. The reported hours measure the gap from the monitor's first observation of a publisher's report to the first local detection of the KEV entry. Polling delays affect both. This metric cannot date an attack or identify the first publisher globally.
+
+**Reviewed precision** is correct exploitation labels divided by all predicted exploitation labels in the [archived evaluation](evaluation/PRECISION.md). Only active publishers represented in the reviewed sample get a number. This measures classifier behavior on that sample. Missing KEV entries remain unverified. They are never counted as incorrect merely because they have no KEV listing.
+
+## Telegram commands
+
+Send `/help` to the configured bot. Commands run on the next scheduled check, usually within about five minutes on this deployment. The workflow uses [Telegram getUpdates](https://core.telegram.org/bots/api#getupdates). Use one poller and leave webhooks disabled for that bot. It never removes a webhook.
+
+| Command | Result |
+| --- | --- |
+| `/cve CVE-YYYY-NNNN` | Look up recent evidence and open a direct dashboard link |
+| `/watch Chrome`, `/unwatch Chrome`, `/list` | Manage up to 25 private terms and receive a summary of new matches |
+| `/brief`, `/weekly` | View weekly counts and the report link |
+| `/sources` | View measured leads and the full leaderboard |
+| `/actor APT41` | Look up documented campaigns |
+
+A private chat accepts only the configured user. For a group, set the optional Actions secret `TELEGRAM_ADMIN_ID` to the authorized sender's numeric ID. Group replies are visible to the group. Channels do not accept commands. The bot ignores forwarded, unauthorized and hour-old requests. Direct command replies and subscription matches are best effort. Ordinary CVE delivery continues through the existing retry queue.
+
+The polling cursor and private terms are stored as an authenticated [Fernet](https://cryptography.io/en/latest/fernet/) ciphertext in bot memory. The key depends on the bot token and chat. Changing either requires clearing the old `private_commands` field before re-enrolling. Avoid personal identifiers or secrets in commands. Private terms remain separate from the repository's public watchlist. Regular queued alert text is still part of the public state.
+
 ## What an alert looks like
 
-The monitor’s card renderer produced this example using fictional data in `all` mode. With the default settings, this advisory would go to the digest.
+A fictional escalation after a previously reported CVE enters KEV might read as follows.
 
 ```text
-🆕 VENDOR ADVISORY · 🟧 HIGH
-━━━━━━━━━━━━━━━━━━
-Example Vendor releases a security update for Example Server
-
+🔴 Threat escalation · CISA KEV
 CVE-2099-0001
-📊 CVSS 8.1 (High) · EPSS 2.4% · not in KEV
+Example Vendor · Example Server
+Example Server security update
 
-📰 Example Vendor
-🕒 15 Jan 2026, 9:30 AM IST
+CVSS 9.1 (Critical) · EPSS 12.4% · in KEV ✅
+Confidence · Exploitation · Low → Confirmed 100/100 · CISA KEV lists this CVE
+Reporting sources · 2 · Distinct direct reports · 2
+Source · CISA KEV
+
+Recommended action
+Apply the vendor update and review affected installations.
+
+Timeline · IST
+15 Jan 09:30 · Exploitation reported
+16 Jan 16:10 · Added to KEV
 ```
+
+An increase in claim confidence or the first qualifying corroboration can update a card without changing its category. The monitor records this after Telegram accepts the change. Direct cards link to the dashboard and NVD. Package fixes appear when supplied by the advisory.
 
 If another outlet repeats the advisory, the monitor normally suppresses the duplicate. A later report of exploitation updates the original card and adds a dated timeline entry. A new addition to CISA’s Known Exploited Vulnerabilities (KEV) catalog gets a **fresh notification** with the required action and federal due date when available.
 
@@ -108,13 +152,13 @@ The dashboard caps the sample at 150 recent entries and deduplicates by CVE and 
 
 ## Local preview
 
-Use Python 3 with internet access. The script uses only the standard library. From the repository root, copy the three input files into a new directory so the preview has its own alert history. Leave both Telegram environment variables unset.
+Use Python 3 with internet access. The script uses only the standard library. From the repository root, copy the runtime files into a new directory so the preview has its own alert history. Leave both Telegram environment variables unset.
 
 **PowerShell**
 
 ```powershell
 New-Item -ItemType Directory -Path monitor-preview
-Copy-Item monitor.py, sources.json, malware_names.txt -Destination monitor-preview
+Copy-Item monitor.py, intelligence.py, bot_commands.py, campaigns.json, sources.json, malware_names.txt -Destination monitor-preview
 python -X utf8 monitor-preview/monitor.py
 ```
 
@@ -122,7 +166,7 @@ python -X utf8 monitor-preview/monitor.py
 
 ```sh
 mkdir monitor-preview
-cp monitor.py sources.json malware_names.txt monitor-preview/
+cp monitor.py intelligence.py bot_commands.py campaigns.json sources.json malware_names.txt monitor-preview/
 python3 -X utf8 monitor-preview/monitor.py
 ```
 
@@ -193,5 +237,8 @@ With the default filter, non-watchlist plain CVEs appear in the digest, where ve
 The social filter preserves immediate alerts for watchlist matches, known KEV entries, malware links and exploitation reports from other sources. A deferred report stays on the dashboard and leaves the CVE eligible for a later instant alert if another source reports exploitation.
 
 ## Offline tests
+
+Install `cryptography` for the command tests. The ordinary feed reader uses the Python standard library. Actions installs the encryption dependency when needed. If unavailable, only command polling is disabled. Use `python check_dashboard.py feed.json` with Playwright and Chrome for a local sample, or `python check_dashboard.py --live` for read-only Pages smoke checks.
+
 
 Run `python -B -X utf8 -m unittest -b -v` from the repository root. The [monitor tests](test_monitor.py) and [evaluation tests](test_evaluation.py) use simulated findings and Telegram responses. They do not send alerts or change live state.

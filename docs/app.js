@@ -72,6 +72,7 @@ const cv = $('map'), cx = cv.getContext('2d'), calm = matchMedia('(prefers-reduc
 let W = 0, H = 0, R = 0, X = 0, Y = 0, rim = [], nodes = [], shots = [], queue = [], turn = 0, nextAt = 0, playing = !calm.matches, hover = null, frame = 0;
 const RING = {hot: [.05, .34], warm: [.43, .55], mal: [.65, .88], men: [.65, .88]};
 function layout() {
+  if ($('radar').hidden) return;
   const box = cv.getBoundingClientRect(), dpr = Math.min(2, devicePixelRatio || 1);
   W = box.width; H = box.height;
   cv.width = W * dpr; cv.height = H * dpr; cx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -160,6 +161,7 @@ function draw(now) {
 }
 function tick(now) {
   frame = 0;
+  if (document.getElementById("radar").hidden) return;
   if (playing && queue.length && now > nextAt) {
     for (let guard = 0; guard < queue.length; guard++) {
       if (turn >= queue.length) turn = 0;
@@ -291,6 +293,7 @@ function show(data) {
   const before = feed ? ms(feed.items[0]?.time) : 0;
   feed = data; entries = build(data.items || []);
   side(); render(); layout(); status();
+  window.dispatchEvent(new Event("monitorupdate"));
   if (before) turn = Math.max(0, queue.findIndex(q => q.t > before)); /* New reports play first. */
 }
 async function load() {

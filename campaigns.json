@@ -1,0 +1,346 @@
+[
+  {
+    "id": "C0029",
+    "name": "Cutting Edge",
+    "year": 2023,
+    "actor": "UNC5221",
+    "aliases": [
+      "UTA0178",
+      "UNC5325"
+    ],
+    "software": [],
+    "sectors": [
+      "Defense",
+      "Telecommunications",
+      "Finance",
+      "Technology"
+    ],
+    "techniques": [
+      "T1190",
+      "T1005"
+    ],
+    "locations": [
+      [
+        "United States",
+        -99,
+        39
+      ]
+    ],
+    "summary": "MITRE describes suspected actors associated with exploitation of Ivanti appliances. Sector reporting extends beyond the country shown.",
+    "url": "https://attack.mitre.org/campaigns/C0029/"
+  },
+  {
+    "id": "C0040",
+    "name": "APT41 DUST",
+    "year": 2023,
+    "actor": "APT41",
+    "aliases": [],
+    "software": [
+      "DUSTPAN",
+      "DUSTTRAP"
+    ],
+    "sectors": [
+      "Shipping",
+      "Logistics",
+      "Media"
+    ],
+    "techniques": [
+      "T1119"
+    ],
+    "locations": [
+      [
+        "Asia",
+        100,
+        41
+      ],
+      [
+        "Europe",
+        14,
+        50
+      ],
+      [
+        "Middle East",
+        45,
+        28
+      ]
+    ],
+    "summary": "A cross-regional information collection campaign. The locations identify broad areas of reported targeting.",
+    "url": "https://attack.mitre.org/campaigns/C0040/"
+  },
+  {
+    "id": "AA23-165A",
+    "name": "LockBit operations",
+    "year": 2023,
+    "actor": "LockBit affiliates",
+    "aliases": [
+      "LockBit"
+    ],
+    "software": [
+      "LockBit 2.0",
+      "LockBit 3.0"
+    ],
+    "sectors": [
+      "Construction",
+      "Manufacturing",
+      "Retail"
+    ],
+    "techniques": [
+      "T1486"
+    ],
+    "locations": [
+      [
+        "Australia",
+        134,
+        -25
+      ]
+    ],
+    "summary": "Australian authorities documented incidents in several industries. The ransomware name alone cannot identify an individual affiliate.",
+    "url": "https://www.cisa.gov/sites/default/files/2023-06/aa23-165a_understanding_TA_LockBit_0.pdf",
+    "regional": "https://www.cyber.gov.au/sites/default/files/2023-02/2021-006%20ACSC%20Ransomware%20Profile%20-%20Lockbit%202.0.pdf"
+  },
+  {
+    "id": "AA23-158A",
+    "name": "MOVEit data theft",
+    "year": 2023,
+    "actor": "CL0P",
+    "aliases": [
+      "Clop"
+    ],
+    "software": [
+      "LEMURLOOT"
+    ],
+    "sectors": [
+      "Multiple sectors"
+    ],
+    "techniques": [
+      "T1190"
+    ],
+    "locations": [],
+    "summary": "A joint advisory attributed the 2023 MOVEit data theft campaign to CL0P. Check vendor guidance for affected installations.",
+    "url": "https://www.cisa.gov/sites/default/files/2023-06/aa23-158a-stopransomware-cl0p-ransomware-gang-exploits-moveit-vulnerability_2.pdf"
+  },
+  {
+    "id": "C0035",
+    "name": "KV Botnet Activity",
+    "year": 2022,
+    "actor": "Volt Typhoon",
+    "aliases": [],
+    "software": [
+      "KV Botnet"
+    ],
+    "sectors": [
+      "Energy",
+      "Telecommunications"
+    ],
+    "techniques": [
+      "T1059"
+    ],
+    "locations": [
+      [
+        "Guam",
+        144.8,
+        13.5
+      ]
+    ],
+    "summary": "Reporting connects the botnet to activity affecting critical infrastructure, including organizations in Guam.",
+    "url": "https://attack.mitre.org/campaigns/C0035/"
+  },
+  {
+    "id": "C0034",
+    "name": "Ukraine power disruption",
+    "year": 2022,
+    "actor": "Sandworm Team",
+    "aliases": [
+      "Sandworm"
+    ],
+    "software": [
+      "CaddyWiper",
+      "GOGETTER",
+      "Neo-REGEORG"
+    ],
+    "sectors": [
+      "Energy"
+    ],
+    "techniques": [
+      "T1485",
+      "T1059"
+    ],
+    "locations": [
+      [
+        "Ukraine",
+        31,
+        49
+      ]
+    ],
+    "summary": "An electricity provider experienced disruption. Review recovery readiness for operational systems.",
+    "url": "https://attack.mitre.org/campaigns/C0034/"
+  },
+  {
+    "id": "C0015",
+    "name": "Conti ransomware incident",
+    "year": 2021,
+    "actor": "Unattributed",
+    "aliases": [],
+    "software": [
+      "Bazar",
+      "Conti"
+    ],
+    "sectors": [
+      "Unspecified"
+    ],
+    "techniques": [
+      "T1486",
+      "T1005"
+    ],
+    "locations": [],
+    "summary": "The report names ransomware but leaves operator identity and location unconfirmed.",
+    "url": "https://attack.mitre.org/campaigns/C0015/"
+  },
+  {
+    "id": "C0014",
+    "name": "Operation Wocao",
+    "year": 2017,
+    "actor": "Unattributed",
+    "aliases": [],
+    "software": [],
+    "sectors": [
+      "Government",
+      "Aviation",
+      "Managed services"
+    ],
+    "techniques": [
+      "T1119",
+      "T1005"
+    ],
+    "locations": [
+      [
+        "Brazil",
+        -50,
+        -14
+      ],
+      [
+        "Mexico",
+        -102,
+        23
+      ],
+      [
+        "France",
+        2,
+        46
+      ],
+      [
+        "China",
+        105,
+        33
+      ],
+      [
+        "United Kingdom",
+        -3,
+        54
+      ],
+      [
+        "United States",
+        -99,
+        39
+      ]
+    ],
+    "summary": "Examples of affected countries from a multi-year campaign. Sector and country lists refer to the campaign overall.",
+    "url": "https://attack.mitre.org/campaigns/C0014/"
+  },
+  {
+    "id": "C0028",
+    "name": "Ukraine power grid incident",
+    "year": 2015,
+    "actor": "Sandworm Team",
+    "aliases": [
+      "Sandworm"
+    ],
+    "software": [
+      "BlackEnergy",
+      "KillDisk"
+    ],
+    "sectors": [
+      "Energy"
+    ],
+    "techniques": [
+      "T1133"
+    ],
+    "locations": [
+      [
+        "Ukraine",
+        31,
+        49
+      ]
+    ],
+    "summary": "An earlier incident affecting electricity distribution. This entry is separate from the 2022 campaign.",
+    "url": "https://attack.mitre.org/campaigns/C0028/"
+  },
+  {
+    "id": "C0023",
+    "name": "Operation Ghost",
+    "year": 2013,
+    "actor": "APT29",
+    "aliases": [],
+    "software": [],
+    "sectors": [
+      "Government"
+    ],
+    "techniques": [
+      "T1078"
+    ],
+    "locations": [
+      [
+        "Europe",
+        14,
+        50
+      ],
+      [
+        "United States",
+        -99,
+        39
+      ]
+    ],
+    "summary": "Reporting names European ministries and an embassy in Washington.",
+    "url": "https://attack.mitre.org/campaigns/C0023/"
+  },
+  {
+    "id": "C0002",
+    "name": "Night Dragon",
+    "year": 2009,
+    "actor": "Unattributed",
+    "aliases": [],
+    "software": [],
+    "sectors": [
+      "Energy",
+      "Petrochemicals"
+    ],
+    "techniques": [
+      "T1110",
+      "T1078"
+    ],
+    "locations": [
+      [
+        "Kazakhstan",
+        67,
+        48
+      ],
+      [
+        "Taiwan",
+        121,
+        24
+      ],
+      [
+        "Greece",
+        22,
+        39
+      ],
+      [
+        "United States",
+        -99,
+        39
+      ]
+    ],
+    "summary": "Reports describe targeting of energy companies and executives. Attribution remains open.",
+    "url": "https://attack.mitre.org/campaigns/C0002/"
+  }
+]

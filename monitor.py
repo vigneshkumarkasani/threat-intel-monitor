@@ -35,6 +35,8 @@ Uses only Python's standard library: nothing to install.
 """
 
 import hmac
+import intelligence as intel
+import bot_commands
 import html
 import json
 import os
@@ -241,6 +243,8 @@ def save_state(state):
     state["articles"] = links
     state["findings"] = [f for f in state.get("findings", [])
                          if (parse_time(f.get("time")) or now_utc()) > cutoff_findings]
+    active_ids={r.get("cve") for r in state["findings"]}
+    state["package_advisories"]={k:v for k,v in state.get("package_advisories",{}).items() if k in active_ids}
     state["alerted"] = {k: v for k, v in state.get("alerted", {}).items()
                         if (parse_time(v) or now_utc()) > cutoff_alerts}
     state["cards"] = {c: card for c, card in state.get("cards", {}).items()
@@ -262,6 +266,7 @@ def record_health(state, name, error=None):
     row = state.setdefault("source_health", {}).setdefault(name, {})
     row.setdefault("last_success", None)
     row["last_checked"] = now_utc().isoformat(timespec="seconds")
+    intel.check_sample(state,name,row["last_checked"],error is None)
     if error is None:
         row.update(last_success=row["last_checked"], failures=0, error=None)
         return
@@ -1169,6 +1174,9 @@ def check_github(state, config, run_id):
             if not a.get("cve_id"):
                 continue
             body = f"{(a.get('description') or a.get('summary', ''))[:1500]}\n\nCVE: {a['cve_id']}"
+            packages=intel.package_info(a)
+            if packages:
+                state.setdefault("package_advisories",{})[a["cve_id"]] = packages
             if remember_post(state, a["html_url"], "GitHub Advisory Database"):
                 added += record_item(state, "GitHub Advisory Database", "vendor",
                                      a.get("summary", a["cve_id"]), a["html_url"], body, run_id)
@@ -1249,7 +1257,14 @@ def write_dashboard(state, kev, sources_watched):
         "top_malware": top(malware),
         "top_sources": top(sources),
         "items": items[:150],
+        "weekly_items": items,
+        "review": [{"cve":f["cve"],"time":f["time"],"kind":f["kind"],
+                    "title":f["title"],"source":f["source"],"link":f["link"],
+                    "product":kev.get(f["cve"],{}).get("product"),
+                    "vendor":kev.get(f["cve"],{}).get("vendorProject"),
+                    "in_kev":f["in_kev"]} for f in items if f["cve"] and f["kind"]!="poc"][:1200],
     }
+    intel.publish(feed,state,recent,kev,now_utc())
     (HERE / "feed.json").write_text(json.dumps(feed, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
@@ -1415,6 +1430,60 @@ class AlertPolicy:
                 yield None, [item]
 
 
+def design_card(finding, kev, info, epss, signal, prior, watch, packages):
+    """One message per CVE. Confidence always belongs to the individual claim."""
+    c,kind=finding["cve"],finding["kind"]
+    rating=confidence(finding,kev)
+    entry=kev.get(c,{})
+    is_update=bool(prior)
+    title={"kev":"🔴 CISA KEV addition","exploited":"🟠 Exploitation reported",
+           "malware":"🟣 Possible malware link","cve":"🔵 New CVE"}[kind]
+    if kind=="exploited" and signal.get("stage")=="Early report":
+        title="🟠 Early warning · exploitation reported"
+    if is_update:
+        title=("🔴 Threat escalation · CISA KEV" if kind=="kev" else
+               "🟠 Evidence update · "+("Malware association" if kind=="malware" else "Exploitation report"))
+    lines=[f"<b>{title}</b>", cve_link(c)]
+    product=" · ".join(filter(None,(entry.get("vendorProject"),entry.get("product"))))
+    if product:
+        lines.append(esc(product[:110]))
+    lines.append(esc(finding["title"][:195]))
+    lines.append("\n"+esc(score_line(c,info.get(c,{}),epss,kev)))
+    if rating:
+        before=prior.get("level") if prior.get("kind") in (kind,"exploited") and kind!="malware" else None
+        if kind=="malware" and prior.get("kind")=="malware":
+            before=prior.get("level")
+        transition=before+" → " if before and before!=rating["level"] else ""
+        label=confidence_text(rating).replace(" · "," · "+transition,1)
+        lines.append("<b>Confidence</b> · "+esc(label))
+    if signal.get("sources") and kind in ("kev","exploited"):
+        lines.append(f"Reporting sources · {signal['sources']} · Distinct direct reports · {signal['independent']}")
+        if signal.get("first") and kind=="kev":
+            start=intel.moment(signal["first"])
+            if start and signal["first"]<finding["time"]:
+                lines.append("First report observed · "+start.astimezone(IST).strftime("%d %b %H:%M IST"))
+        if signal.get("corroborated") and kind=="exploited":
+            lines.append("Multiple publishers report exploitation. Original reporting may overlap.")
+    lines.append("Source · "+esc(finding["source"][:100]))
+    if finding.get("malware"):
+        lines.append("Named in report · "+esc(", ".join(finding["malware"][:4])[:120]))
+    if entry.get("knownRansomwareCampaignUse")=="Known":
+        lines.append("CISA reports ransomware use")
+    for package in packages[:2]:
+        if package.get("fixed"):
+            lines.append("First fixed · "+esc(package["name"][:80]+" "+package["fixed"][:48]))
+    action=entry.get("requiredAction") or "Check affected versions and vendor guidance. Review relevant activity before closing."
+    lines.extend(("\n<b>Recommended action</b>",esc(action[:255])))
+    if entry.get("dueDate"):
+        lines.append("CISA due date · "+esc(entry["dueDate"]))
+    buttons=article_buttons(finding.get("link") or "",[c],kev,finding.get("source_type"))
+    buttons=[(label,url) for label,url in buttons if url.startswith("https://") and len(url)<900 and url!=nvd_link(c)]
+    buttons.extend([("NVD",nvd_link(c)),("Dashboard",intel.SITE+"#cve/"+c)])
+    msg={"text":"\n".join(lines),"buttons":buttons,"level":rating["level"] if rating else None,
+         "multi":bool(kind=="exploited" and signal.get("corroborated"))}
+    return single_card(msg,finding,watch)
+
+
 def instant_alerts(state, kev, run_id, api_key="", *, policy):
     """Turn this run's new findings into Telegram messages (dicts with text and buttons)."""
     alerted = state.setdefault("alerted", {})
@@ -1456,7 +1525,21 @@ def instant_alerts(state, kev, run_id, api_key="", *, policy):
         return KIND_RANK[f["kind"]], not policy.defer_social(f), rating["score"] if rating else 0
 
     chosen = {c: max(items, key=priority) for c, items in candidates.items()}
-    selected = [c for c, f in chosen.items() if KIND_RANK[f["kind"]] > best.get(c, -1)]
+    signals=intel.track(state,kev,now_utc())
+    queued={m.get("cve") for m in state.get("outbox",[])}
+    def stronger(c, f):
+        if f["kind"] not in ("exploited","malware") or c in queued:
+            return False
+        prev=state.get("cards",{}).get(c,{})
+        if prev.get("kind")!=f["kind"] or not prev.get("level"):
+            return False
+        if KIND_RANK[f["kind"]]!=best.get(c):
+            return False
+        level=confidence(f,kev)["level"]
+        return (intel.LEVELS[level]>intel.LEVELS.get(prev["level"],4) or
+                (f["kind"]=="exploited" and signals.get(c,{}).get("corroborated")
+                 and not prev.get("multi") and intel.LEVELS[level]>=intel.LEVELS.get(prev["level"],4)))
+    selected = [c for c, f in chosen.items() if KIND_RANK[f["kind"]] > best.get(c, -1) or stronger(c,f)]
     selected.sort(key=lambda c: priority(chosen[c]), reverse=True)
     # Use the finite NVD budget on urgent findings and likely watchlist matches first.
     def lookup_priority(c):
@@ -1489,12 +1572,8 @@ def instant_alerts(state, kev, run_id, api_key="", *, policy):
                 if not watch and c not in kev:
                     vendors[c] = vendor
             continue
-        if f["kind"] == "kev":
-            msg = render_kev(f, kev, info, epss)
-        else:
-            msg = render_detailed([f], KIND_RANK[f["kind"]], kev, info, epss)
-        msg["text"] += "\n\n<b>Confidence</b> · " + esc(confidence_text(confidence(f, kev)))
-        messages.append(single_card(msg, f, watch))
+        messages.append(design_card(f,kev,info,epss,signals.get(c,{}),state.get("cards",{}).get(c,{}),
+                                    watch,state.get("package_advisories",{}).get(c,[])))
 
     for group in poc_by_link.values():
         msg = render_poc(group, kev, info, epss)
@@ -1514,7 +1593,7 @@ def instant_alerts(state, kev, run_id, api_key="", *, policy):
         else:
             c = members[0]
             f = chosen[c]
-            msg = single_card(render_card([f], kev, info, epss), f, watches[c])
+            msg = design_card(f,kev,info,epss,signals.get(c,{}),{},watches[c],state.get("package_advisories",{}).get(c,[]))
             msg["silent"] = policy.mute and not watches[c] and c not in kev
             messages.append(msg)
     for f in news.values():
@@ -1825,7 +1904,8 @@ def send_telegram(token, chat_id, text, buttons=None, *, edit_id=None, silent=Fa
               "disable_web_page_preview": "true"}
     if buttons:
         fields["reply_markup"] = json.dumps(
-            {"inline_keyboard": [[{"text": label, "url": u} for label, u in buttons]]})
+            {"inline_keyboard": [[{"text": label, "url": u} for label, u in buttons[i:i+2]]
+                                 for i in range(0,len(buttons),2)]})
     if edit_id:
         fields["message_id"] = edit_id
     elif silent:
@@ -1900,8 +1980,9 @@ def deliver(state, msg, token, chat_id):
         labels = {"cve": "New CVE", "exploited": "Exploitation reported",
                   "malware": "Possible malware link", "kev": "Added to KEV"}
         date = (parse_time(msg["keys"][0][1]) or now_utc()).astimezone(IST)
-        history = history + [f"{date:%d %b %H:%M} · {labels[kind]}"]
-        if len(history) > 1:
+        label=labels[kind]+(" · Additional sources" if msg.get("multi") else "")
+        history = (history + [f"{date:%d %b %H:%M} · {label}"])[-6:]
+        if history:
             text += "\n\n<b>Timeline · IST</b>\n" + esc("\n".join(history))
     message_id = send_telegram(token, chat_id, text, msg.get("buttons"),
                                edit_id=edit_id, silent=msg.get("silent", False))
@@ -1911,6 +1992,7 @@ def deliver(state, msg, token, chat_id):
         state.setdefault("cards", {})[cve] = {
             "id": message_id, "tag": card_tag(token, chat_id, cve, message_id),
             "kind": kind, "time": now_utc().isoformat(), "history": history,
+            "level":msg.get("level"), "multi":msg.get("multi",False) or (kind=="exploited" and card.get("multi",False)),
         }
     return True
 
@@ -1988,7 +2070,10 @@ def main():
         since = parse_time(state.get("last_digest_time")) or (now_utc() - timedelta(days=1))
         since = max(since, now_utc() - timedelta(days=1, hours=2))
         nvd_budget(NVD_BUDGET_DIGEST)
-        messages += build_digest(state, kev, since, nvd_key, policy=policy)
+        digest=build_digest(state, kev, since, nvd_key, policy=policy)
+        if now_utc().astimezone(IST).weekday()==0 and digest and isinstance(digest[-1],str) and len(digest[-1])<3900:
+            digest[-1]+=f'\n\n<a href="{intel.SITE}#weekly">Read the weekly briefing</a>'
+        messages += digest
         state["last_digest"] = now_utc().astimezone(IST).date().isoformat()
         state["last_digest_time"] = now_utc().isoformat(timespec="seconds")
 
@@ -2042,6 +2127,11 @@ def main():
                        + (1 if config.get("github", {}).get("poc_queries") else 0))
     try:
         write_dashboard(state, kev, sources_watched)
+        if not dry_run and os.getenv("TELEGRAM_COMMANDS") == "1":
+            try:
+                bot_commands.poll(state,json.loads((HERE/"feed.json").read_bytes()),token,chat_id,send_telegram,run_id)
+            except Exception:
+                log("::warning::Telegram commands unavailable. Check bot access and webhook settings.")
     except Exception as err:  # the dashboard is a nice-to-have; never let it stop alerts
         log(f"Dashboard data not written: {err}")
 
