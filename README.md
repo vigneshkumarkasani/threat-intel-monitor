@@ -149,8 +149,6 @@ GitHub Actions supplies `GITHUB_TOKEN` for the workflow. Keep bot credentials an
 
 The [workflow](.github/workflows/monitor.yml) schedules checks at minutes **07, 27 and 47** of each hour. This deployment also uses an external scheduler to dispatch runs roughly every five minutes. A fork inherits the 20-minute schedule only. The digest runs on the first eligible check at or after 09:00 IST.
 
-On this repository, each completed monitor run also triggers the [ZeroWatch backup check](.github/workflows/zerowatch-backup.yml). It refreshes the public mirror when the mirror is missing or the newest core data is at least 29 minutes old. The [ZeroWatch notification workflow](.github/workflows/zerowatch.yml) then checks for changes using its own delivery history. Its independent schedule remains enabled as a fallback.
-
 | Branch | File | Contents |
 | --- | --- | --- |
 | `bot-memory` | `seen.json` | Seen links, findings, enrichment cache, alert history, Telegram message IDs, timelines and pending messages |
