@@ -37,7 +37,7 @@
  function reportRow(r){
    return el('article','reportRow',el('div','identifierLine',r.cve?rowButton(r.cve):null,
     tag(r.stage||KIND[r.kind]||'Report',r.in_kev||r.added||r.kind==='kev'?'red':r.corroborated?'green':'amber')),
-    el('div','story',r.title,el('small','',r.source||String(r.sources)+' reporting sources')),
+    el('div','story',r.title,el('small','',r.source||String(r.sources)+(r.sources===1?' reporting source':' reporting sources'))),
     el('time','quiet',when(r.time||r.latest)));
  }
  function openCase(c){
@@ -206,7 +206,7 @@
    input.setAttribute('aria-label','Personal products and versions');
    input.placeholder='Chrome | 157.0.8103.50\nKeycloak | 25.0.1\nnpm:axios | 1.4.0';
    input.value=inventory.join('\n');
-   const count=el('p','quiet',inventory.length+' products stored in this browser');
+   const count=el('p','quiet',inventory.length+(inventory.length===1?' product':' products')+' stored in this browser');
    count.setAttribute('role','status');
    const results=box();
    function draw(){
@@ -227,14 +227,14 @@
            el('b','',asset),link(r.link,r.title),...pkgs.map(p=>note(p.ecosystem+' · '+(p.affected||'Check advisory')+(p.fixed?' · First fixed '+p.fixed:'')))));
        }
      }
-     results.replaceChildren(el('h2','',rows.length+' product matches'),...rows);
+     results.replaceChildren(el('h2','',rows.length+(rows.length===1?' product match':' product matches')),...rows);
      if(!rows.length)results.append(empty(inventory.length?'No matches in this window. Coverage is limited to reported products.':'Add a product to start matching.'));
    }
    const apply=button('control primary',()=>{
      const next=unique(input.value.split('\n').map(v=>v.trim()).filter(Boolean));
      if(next.length>100||next.some(x=>!/^([^:|]{1,32}:)?[^:|]{1,128}(\s*\|\s*[^|]{1,64})?$/.test(x)||!x.split('|')[0].trim())){
        count.textContent='Use up to 100 lines. Enter one product and optionally a version per line.';return;}
-     if(save('inventory',next)){inventory=next;count.textContent=inventory.length+' products saved locally';draw();}
+     if(save('inventory',next)){inventory=next;count.textContent=inventory.length+(inventory.length===1?' product':' products')+' saved locally';draw();}
    },'Save and match');
    desk.append(heading('My inventory','Your list stays in this browser. Clearing browser data removes it.'),
      el('div','atlasGrid inventory',box(el('h2','','Installed software'),note('One product per line. Separate the version with | and optionally prefix the ecosystem with a colon.'),input,

@@ -298,10 +298,20 @@ function show(data) {
 }
 async function load() {
   try {
-    const res = await fetch(FEED + '?t=' + Math.floor(Date.now() / 3e5), {credentials: 'omit', signal: AbortSignal.timeout(20000)});
-    if (!res.ok) throw Error(res.status);
-    const data = await res.json();
-    if (!data.generated || !Array.isArray(data.items)) throw Error('format');
+    // The short and fully qualified branch paths can have different CDN cache ages.
+    const read = async url => {
+      const res = await fetch(url + '?t=' + Math.floor(Date.now() / 3e5), {credentials:'omit',signal:AbortSignal.timeout(15000)});
+      if (!res.ok) throw Error(res.status);
+      const data = await res.json();
+      if (!Number.isFinite(ms(data.generated)) || !Array.isArray(data.items)) throw Error('format');
+      return data;
+    };
+    let data = await read(FEED).catch(()=>null);
+    if (!data?.review || Date.now()-ms(data.generated)>420000) {
+      const other=await read(FEED.replace('/dashboard-data/','/refs/heads/dashboard-data/')).catch(()=>null);
+      if (other && (!data || ms(other.generated)>ms(data.generated))) data=other;
+    }
+    if (!data) throw Error('No published snapshot');
     failed = false;
     !feed || data.generated > feed.generated ? show(data) : status();
   } catch {

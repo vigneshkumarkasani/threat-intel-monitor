@@ -30,7 +30,11 @@ def check(source):
                     return route.abort()
                 route.fulfill(path=ROOT/'docs'/rel)
             page.route(BASE+'**',serve)
-            page.route(FEED+'*',lambda route:route.fulfill(json=data,headers={"Access-Control-Allow-Origin":"*"}))
+            # Simulate two CDN edges during a release. Only the second has the new format.
+            stale={"generated":"2024-01-01T00:00:00Z","items":[]}
+            page.route(FEED+'*',lambda route:route.fulfill(json=stale,headers={"Access-Control-Allow-Origin":"*"}))
+            alternate=FEED.replace('/dashboard-data/','/refs/heads/dashboard-data/')
+            page.route(alternate+'*',lambda route:route.fulfill(json=data,headers={"Access-Control-Allow-Origin":"*"}))
         page.goto(BASE,wait_until="domcontentloaded")
         q=page.locator
         q('#live.on').wait_for(timeout=20000)
